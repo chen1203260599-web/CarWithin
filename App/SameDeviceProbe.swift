@@ -17,6 +17,7 @@ final class SameDeviceProbe {
     private var configuration: ReceiverConfiguration?
     private var messageBytes = Data()
     private var requested = false
+    private var setupReceived = false
     private var controlConnected = false
     private var expectsLocalControl = true
     var onLog: ((String) -> Void)?
@@ -59,7 +60,28 @@ final class SameDeviceProbe {
     func didConnectControl() {
         guard active else { return }
         controlConnected = true
+        setupReceived = false
         stage(CWL("CarPlay 控制连接已建立，正在协商会话"))
+        // iOS 16 上一旦半途会话残留，会出现"控制连接建立、pair-verify 通过、但迟迟不下发 SETUP"。
+        // 这里 12 秒没有 SETUP 就重发一次会话启动请求，24 秒仍没有则明确报出来。
+        let run = generation
+        for delay in [12.0, 24.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.active, self.generation == run, self.controlConnected, !self.setupReceived else { return }
+                if delay < 20 {
+                    self.onLog?(CWL("控制连接 {1} 秒仍无 SETUP，重发会话启动请求", [String(describing: Int(delay))]))
+                    try? self.requestSession(self.configuration!)
+                } else {
+                    self.onLog?(CWL("控制连接 {1} 秒仍无 SETUP，iPhone 侧 CarPlay 会话卡住，建议重启车机与 Wi-Fi 后重试", [String(describing: Int(delay))]))
+                }
+            }
+        }
+    }
+
+    func didReceiveSetup() {
+        guard active, !setupReceived else { return }
+        setupReceived = true
+        onLog?(CWL("iPhone 已下发 SETUP，CarPlay 会话进入媒体协商"))
     }
     private func requestSession(_ configuration: ReceiverConfiguration) throws {
         let wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)

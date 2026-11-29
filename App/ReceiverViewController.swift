@@ -727,6 +727,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ])
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
+        receiver.onSetupReceived = { [weak self] in self?.sameDevice.didReceiveSetup() }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
             if self.outputMode == .airPlay { self.airPlayLastVideoAt = ProcessInfo.processInfo.systemUptime }
@@ -1751,6 +1752,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             startButton.configuration?.image = UIImage(systemName: "stop.fill")
             statusLabel.text = CWL("正在启动本机 CarPlay…")
             UIApplication.shared.isIdleTimerDisabled = true
+            // 上一轮留下的 iAP2 / RTSP 半截会话会让 iOS 16 在 pair-verify 之后不再发 SETUP，
+            // 因此这里先彻底关掉旧会话再起新的。
+            sameDevice.stop(); receiver.stop(); controlBrowser.stop()
             let startupID = UUID()
             localStartupID = startupID
             receiver.onListening = { [weak self] port in
