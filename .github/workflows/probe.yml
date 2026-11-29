@@ -1,0 +1,11 @@
+name: probe
+on: workflow_dispatch
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+  m:
+    runs-on: macos-14
+    steps:
+      - run: ls -d /Applications/Xcode*.app
