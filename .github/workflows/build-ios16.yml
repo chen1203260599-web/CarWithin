@@ -15,22 +15,22 @@ permissions:
 jobs:
   build:
     name: Xcode 编译（Release / arm64 / 未签名）
-    runs-on: macos-14
+    runs-on: macos-15-intel
     timeout-minutes: 45
 
     steps:
       - name: 检出源码
         uses: actions/checkout@v4
 
-      - name: 选择 Xcode 14.2
+      - name: 选择 Xcode
         shell: bash
         run: |
           set -e
           echo "本机可用 Xcode："
           ls -d /Applications/Xcode*.app 2>/dev/null || true
-          for p in /Applications/Xcode_14.3.1.app /Applications/Xcode_14.2.app \
-                   /Applications/Xcode_15.4.app /Applications/Xcode_15.2.app \
-                   /Applications/Xcode_15.1.app /Applications/Xcode.app; do
+          for p in /Applications/Xcode_16.4.app /Applications/Xcode_16.3.app \
+                   /Applications/Xcode_16.2.app /Applications/Xcode_16.1.app \
+                   /Applications/Xcode_16.0.app /Applications/Xcode.app; do
             if [ -d "$p" ]; then
               sudo xcode-select -s "$p"
               echo "已选择 $p"
