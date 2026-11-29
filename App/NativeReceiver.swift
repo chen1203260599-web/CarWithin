@@ -69,6 +69,8 @@ final class NativeReceiver {
     var onCfmotoState: ((String) -> Void)?
     private let tailing = TailingOutput()
     var onTailingState: ((String) -> Void)?
+    private let panda = PandaEasyConn()
+    var onPandaState: ((String) -> Void)?
     private lazy var carLink = CarLinkRelay(queue: queue)
     var onCarLifeState: ((String) -> Void)?
     var onCarLinkState: ((String) -> Void)?
@@ -195,6 +197,15 @@ final class NativeReceiver {
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     width: configuration.width, height: configuration.height, rotation: 1)
                 self.tailing.start(localAddress: configuration.address, targetAddress: target, phone: phone)
+            }
+            if configuration.pandaEnabled, let target = configuration.pandaAddress {
+                self.panda.onLog = { [weak self] in self?.log($0) }
+                self.panda.onState = { [weak self] in self?.onPandaState?($0) }
+                self.panda.onTouches = { [weak self] in self?.touches(source: "panda", $0) }
+                self.panda.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: $0) }
+                self.panda.start(host: target, localIP: configuration.address,
+                                 width: configuration.width, height: configuration.height,
+                                 fps: configuration.maxFPS, ports: configuration.pandaPorts)
             }
             if configuration.carLifeEnabled {
                 self.carLife.onLog = { [weak self] in self?.log($0) }
@@ -406,6 +417,7 @@ final class NativeReceiver {
         cfmoto5.stop()
         cfmoto62.stop()
         tailing.stop()
+        panda.stop()
         carLink.stop()
         #if DEBUG
         diagnosticStarted = ProcessInfo.processInfo.systemUptime
@@ -513,6 +525,7 @@ final class NativeReceiver {
                         output.append(data, codec: codec, keyframe: keyframe)
                     }
                     if configuration.tailingAddress != nil { self.tailing.append(data, codec: codec) }
+                    if configuration.pandaEnabled { self.panda.append(data, codec: codec, keyframe: keyframe) }
                     if configuration.carLifeEnabled { self.carLife.append(data, codec: codec) }
                     if configuration.carLinkRelayAddress != nil { self.carLink.append(data, codec: codec) }
                     guard self.localVideoEnabled else { return }

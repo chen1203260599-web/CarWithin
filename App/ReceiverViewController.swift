@@ -277,14 +277,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title))
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. Append new modes after existing values.
-        case browser, carLife, airPlay, tailing, ninebot, zeeho, ninebotSeven, ninebot43, zeehoSEPlus, zeehoAE2, cfmoto5, cfmoto62, cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550, kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, zeehoAE4i, koveInstrument
+        case browser, carLife, airPlay, tailing, ninebot, zeeho, ninebotSeven, ninebot43, zeehoSEPlus, zeehoAE2, cfmoto5, cfmoto62, cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550, kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, zeehoAE4i, koveInstrument, panda
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .koveInstrument, .moriniXCape1200, .kove450Rally, .kove800X]
+        static let menuOrder: [Self] = [.browser, .carLife, .panda, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .koveInstrument, .moriniXCape1200, .kove450Rally, .kove800X]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var title: String {
             switch self {
             case .browser: return CWL("浏览器")
             case .carLife: return "CarLife"
+            case .panda: return CWL("熊猫车机")
             case .airPlay: return "AirPlay"
             case .ninebot43: return CWL("九号 4.3 寸")
             case .ninebot: return CWL("九号 5 寸")
@@ -374,6 +375,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var pausesLocalPreviewWhenInactive: Bool { outputMode == .zeehoSEPlus || outputMode == .zeehoAE4i }
     private let carLifeAddressField = UITextField()
     private let carLifeStatus = StatusLabel()
+    private let pandaAddressField = UITextField()
+    private let pandaPortField = UITextField()
+    private let pandaStatus = StatusLabel()
+    private func updatePandaStatus(_ message: String) { pandaStatus.text = message }
     private func updateCarLifeStatus(_ message: String) {
         carLifeStatus.text = message
         carLifeCardStatus.text = message
@@ -788,6 +793,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onTailingState = { [weak self] message in
             guard let self, self.running, self.outputMode == .tailing else { return }
             self.updateTailingStatus(message)
+        }
+        receiver.onPandaState = { [weak self] message in
+            self?.updatePandaStatus(message)
         }
         receiver.onCarLifeState = { [weak self] message in
             guard let self, self.running, self.outputMode == .carLife else { return }
@@ -1342,6 +1350,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.carLifeEnabled = outputMode == .carLife
         let carLifeAddress = (carLifeAddressField.text ?? "").trimmingCharacters(in: .whitespaces)
         config.carLifeAddress = !config.carLifeEnabled || carLifeAddress.isEmpty ? nil : carLifeAddress
+        config.pandaEnabled = outputMode == .panda
+        let pandaAddress = (pandaAddressField.text ?? "").trimmingCharacters(in: .whitespaces)
+        config.pandaAddress = !config.pandaEnabled || pandaAddress.isEmpty ? nil : pandaAddress
+        if let ports = ReceiverConfiguration.pandaPortList(from: pandaPortField.text) { config.pandaPorts = ports }
     }
     @objc private func toggleSettings() { revealSettings() }
     @objc private func driveChanged() {
@@ -1873,6 +1885,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         airPlayRetryButton.isHidden = true
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
+        updatePandaStatus(CWL("等待启动 CarPlay。"))
         running = false
         sessionHasVehicleButton = false
         screenAdaptation?.cancel(); screenAdaptation = nil
@@ -2028,6 +2041,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ninebot43AddressField.isEnabled = value
         tailingAddressField.isEnabled = value
         carLifeAddressField.isEnabled = value
+        pandaAddressField.isEnabled = value
+        pandaPortField.isEnabled = value
     }
     @objc private func willResignActive() {
         guard running else { return }
@@ -2335,6 +2350,12 @@ extension ReceiverViewController {
         carLifeAddressField.text = defaults.string(forKey: "carLifeAddress")
         carLifeAddressField.keyboardType = .decimalPad
         carLifeAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
+        pandaAddressField.text = defaults.string(forKey: "pandaAddress")
+        pandaAddressField.keyboardType = .decimalPad
+        pandaAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
+        pandaPortField.text = defaults.string(forKey: "pandaPorts") ?? "10921,10922,10920"
+        pandaPortField.keyboardType = .numbersAndPunctuation
+        pandaPortField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
@@ -2373,6 +2394,8 @@ extension ReceiverViewController {
     @objc private func saveHeadUnitOutput() {
         UserDefaults.standard.set(outputMode.rawValue, forKey: "headUnitOutputV2")
         UserDefaults.standard.set(carLifeAddressField.text ?? "", forKey: "carLifeAddress")
+        UserDefaults.standard.set(pandaAddressField.text ?? "", forKey: "pandaAddress")
+        UserDefaults.standard.set(pandaPortField.text ?? "", forKey: "pandaPorts")
         UserDefaults.standard.set(zeehoAddressField.text ?? "", forKey: "zeehoAddress")
         UserDefaults.standard.set(zeehoSEPlusAddressField.text ?? "", forKey: "zeehoSEPlusAddress")
         UserDefaults.standard.set(cfmotoAddressField.text ?? "", forKey: "cfmotoAddress")
@@ -3063,6 +3086,7 @@ extension ReceiverViewController {
             switch outputMode {
             case .browser: return browserOutputSections()
             case .carLife: return carLifeOutputSections()
+            case .panda: return pandaOutputSections()
             case .airPlay: return airPlayOutputSections()
             case .tailing: return tailingOutputSections()
             case .zeeho, .zeehoAE4i, .zeehoSEPlus, .zeehoAE2:
@@ -3303,6 +3327,16 @@ extension ReceiverViewController {
                 .field(CWL("车机 IP 地址"), carLifeAddressField, placeholder: CWL("留空自动发现"))
             ]),
             SettingsSection(CWL("连接状态"), footer: CWL("CarLife 传输画面和触控，声音走 iPhone 与车机的蓝牙。"), [.note(carLifeStatus)])
+        ]
+    }
+
+    private func pandaOutputSections() -> [SettingsSection] {
+        [
+            SettingsSection(CWL("熊猫车机"), footer: CWL("连接熊猫 Play+ 车机：控制面 / 媒体面 / 探测端口默认 10921 / 10922 / 10920。画面按当前 CarPlay 分辨率转码后推送，协议为逆向重建，未经真机验证。"), [
+                .field(CWL("车机 IP 地址"), pandaAddressField, placeholder: CWL("例如 192.168.1.1")),
+                .field(CWL("端口（控制,媒体,探测）"), pandaPortField, placeholder: "10921,10922,10920")
+            ]),
+            SettingsSection(CWL("连接状态"), footer: CWL("声音仍由 iPhone 或车机蓝牙输出；车机触控回传需要真机支持。"), [.note(pandaStatus)])
         ]
     }
 

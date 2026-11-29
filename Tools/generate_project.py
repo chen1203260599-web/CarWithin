@@ -60,7 +60,8 @@ for path in sorted(root.glob('App/Support/*')):
     refs.append(ref)
     resource_builds.append(add('build:'+relative, f'isa = PBXBuildFile; fileRef = {ref};'))
 # Bundle any staged MFi identity files at the app bundle root so the app can load them directly.
-for path in sorted(root.glob('App/BundledIdentity/*')):
+for path in sorted(p for p in root.glob('App/BundledIdentity/*')
+                   if p.name in ('certificate.p7b', 'leaf.cer', 'private.x963')):
     relative = str(path.relative_to(root))
     ref = add('ref:'+relative, f'isa = PBXFileReference; lastKnownFileType = file; path = {q(relative)}; sourceTree = "<group>";')
     refs.append(ref)

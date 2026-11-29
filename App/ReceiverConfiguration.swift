@@ -56,6 +56,18 @@ struct ReceiverConfiguration {
     /// Square PNG (≤ 192 px) for the car button on the CarPlay home screen; nil hides it.
     var oemIconPNG: Data?
     var oemIconLabel = "CarWithin"
+    /// 熊猫车机（PandaPlay+ / EasyConn）。逆向重建的实验性输出通道。
+    var pandaEnabled = false
+    var pandaAddress: String?
+    var pandaPorts: [UInt16] = [10921, 10922, 10920]
+
+    /// 解析设置里填写的端口列表，非法值或空串时回落到默认 10921/10922/10920。
+    static func pandaPortList(from text: String?) -> [UInt16]? {
+        guard let text else { return nil }
+        let parts = text.split(whereSeparator: { $0 == "," || $0 == "，" || $0 == " " || $0 == "/" })
+        let parsed = parts.compactMap { UInt16(String($0).trimmingCharacters(in: .whitespaces)) }
+        return parsed.isEmpty ? nil : Array(parsed.prefix(3))
+    }
 
     /// Choices for "CarPlay 图标大小", as declared screen widths (OpenXPlay offers the same four).
     static let iconSizes: [(title: String, widthMM: Int)] = [(CWL("大"), 125), (CWL("默认"), 200), (CWL("较小"), 250), (CWL("最小"), 300)]
