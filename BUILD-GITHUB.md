@@ -23,6 +23,24 @@
 
 未签名 IPA 需要自行签名后安装（Sideloadly / AltStore / TrollStore 等），首次运行需在 iOS 设置里信任描述文件或开启开发者模式。最低 iOS 16.0，仅 arm64。
 
+## 熊猫车机（PandaPlay+ / EasyConn）
+
+`App/PandaOutput.swift` 是按逆向结果重建的第四个输出通道：`PandaEasyConn` 用 EasyConn 协议连车机（控制 10921 / 媒体 10922 / 探测 10920），`PandaTranscoder` 把 CarPlay 码流解码后按车机尺寸缩放重编 H.264，`PandaBitReader` 是位流工具。设置页「输出设置 → 熊猫车机」里填车机 IP 与端口即可启用，其它输出通道不受影响。
+
+**协议是推测的**：类名、方法边界、配置字段、端口、握手文本（`v4=PandaPlay+`、`sf=0 code=1`、`net.easyconn.carman.neutral`）来自安装包符号与明文日志，但报文帧封装（`PNDR` 魔数 + 命令字 + 长度）和触控布局没有真机验证。真机不通时只需要改 `PandaEasyConn.send` 的帧封装和 `absorbTouch` 的解析，转码与传输管线可以复用。
+
+## MFi 配件身份
+
+仓库本身不含身份文件，`.gitignore` 已按扩展名拦截。CI 从 Secrets 注入：
+
+| Secret | 内容 |
+| --- | --- |
+| `MFI_CERT_P7B_B64` | `certificate.p7b` 的 base64 |
+| `MFI_LEAF_CER_B64` | `leaf.cer` 的 base64 |
+| `MFI_PRIVATE_X963_B64` | `private.x963` 的 base64 |
+
+未配置时照常编译，只是产物不含身份、本机 CarPlay 会话建立不了（构建日志会给出警告）。
+
 ## 重要限制
 
 - 本仓库**不包含** Apple MFi 配件身份文件（`certificate.p7b`、`leaf.cer`、`private.x963`）。没有这些文件仍可编译、可安装，但**本机 CarPlay 会话无法真正建立**；需要时自行按 `SOURCE-BUILD.md` 放入 `App/BundledIdentity/`，且不要提交到公开仓库。
