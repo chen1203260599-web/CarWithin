@@ -112,11 +112,22 @@ final class PxcConnection: @unchecked Sendable {
             extensionFlag: body.count >= 30 ? body[body.startIndex + 29] : 0)
     }
 
+    static func subnet(_ address: String) -> String {
+        let parts = address.split(separator: ".")
+        return parts.count == 4 ? parts.prefix(3).joined(separator: ".") : address
+    }
+
     static func validatedMediaSize(_ body: Data) throws -> MediaSize {
         try captureConfiguration(body).size
     }
 
     func start() throws {
+        // 手机热点网段会变（192.168.0.x / 192.168.1.x / 192.168.2.x）。若用户填的车机地址
+        // 与本机不在同一网段，探测必然超时，这里直接丢弃该地址改用网关。
+        if !targetIP.isEmpty, Self.subnet(targetIP) != Self.subnet(localIP) {
+            log("\(dashboard) 用户地址 \(targetIP) 与本机 \(localIP) 不同网段，改用网关探测")
+            targetIP = ""
+        }
         if discoversEasyConn {
             if let endpoint = EasyConnDiscovery.find(expected: targetIP.isEmpty ? nil : targetIP) {
                 targetIP = endpoint.address; probePort = endpoint.port; discoveryPackage = endpoint.package
