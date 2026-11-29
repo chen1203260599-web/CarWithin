@@ -1350,9 +1350,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.carLifeEnabled = outputMode == .carLife
         let carLifeAddress = (carLifeAddressField.text ?? "").trimmingCharacters(in: .whitespaces)
         config.carLifeAddress = !config.carLifeEnabled || carLifeAddress.isEmpty ? nil : carLifeAddress
-        config.pandaEnabled = outputMode == .panda
-        let pandaAddress = (pandaAddressField.text ?? "").trimmingCharacters(in: .whitespaces)
-        config.pandaAddress = !config.pandaEnabled || pandaAddress.isEmpty ? nil : pandaAddress
+        // 熊猫 Play+ / ARKE 车机（HUID ARKE…）实测走 EasyConn/PXC 回连协议：手机监听
+        // 10922/10921/10920、探测 10930、车机主动回连再由仪表下发媒体配置。
+        // 因此这里复用 PXC 引擎，而不是自建出站客户端，避免端口与方向都不对。
+        config.pandaEnabled = false
+        if outputMode == .panda {
+            config.motorcycleProfile = .cfmoto700MT
+            config.motorcycleAddress = (pandaAddressField.text ?? "").trimmingCharacters(in: .whitespaces)
+        }
+        config.pandaAddress = nil
         if let ports = ReceiverConfiguration.pandaPortList(from: pandaPortField.text) { config.pandaPorts = ports }
     }
     @objc private func toggleSettings() { revealSettings() }

@@ -250,8 +250,17 @@ final class PxcConnection: @unchecked Sendable {
         case Command.heartbeat:
             try reply(socket, request.command, payload: Data())
         default:
+            let hex = request.payload.prefix(200).map { String(format: "%02x", $0) }.joined()
             log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）",
-                       request.command, request.payload.count))
+                       request.command, request.payload.count) + " raw=" + hex)
+            let text = String(data: request.payload, encoding: .utf8) ?? ""
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
+                log("\(dashboard) 未命名命令 0x\(String(format: "%08x", request.command)) 文本=\(text.prefix(240))")
+            }
+            if request.command == 0x10400 {
+                try reply(socket, request.command, payload: Data())
+                log("\(dashboard) 已对 0x10400 回空应答（0x10401），等待仪表继续下发媒体配置")
+            }
         }
     }
 
