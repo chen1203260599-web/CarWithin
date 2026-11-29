@@ -28,7 +28,7 @@ jobs:
           set -e
           echo "本机可用 Xcode："
           ls -d /Applications/Xcode*.app 2>/dev/null || true
-          for p in /Applications/Xcode_16.4.app /Applications/Xcode_16.3.app \
+          for p in /Applications/Xcode_26.1.1.app /Applications/Xcode_26.1.app /Applications/Xcode_26.0.app /Applications/Xcode_16.4.app \
                    /Applications/Xcode_16.2.app /Applications/Xcode_16.1.app \
                    /Applications/Xcode_16.0.app /Applications/Xcode.app; do
             if [ -d "$p" ]; then
