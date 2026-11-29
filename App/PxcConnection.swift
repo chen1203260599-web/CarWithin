@@ -385,15 +385,13 @@ final class PxcConnection: @unchecked Sendable {
 
     // MARK: - 逐帧发送
 
+    /// ARKE / 吉利这代车机不回 114（拉帧请求），而是要求手机回 113 后直接按帧率推流；
+    /// 所以这里不再阻塞等待，只清掉可能残留的请求标记，让外层按 fps 自由推送。
     func waitForH264Request() throws {
         condition.lock()
-        defer { condition.unlock() }
-        let deadline = Date().addingTimeInterval(10)
-        while !closed && failure == nil && !frameRequested {
-            if !condition.wait(until: deadline) { throw TailingError.timeout("等待仪表逐帧拉取画面") }
-        }
-        try checkLocked()
         frameRequested = false
+        defer { condition.unlock() }
+        try checkLocked()
     }
 
     func sendH264(_ accessUnit: Data) throws {
