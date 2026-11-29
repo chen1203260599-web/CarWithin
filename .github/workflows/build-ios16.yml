@@ -111,14 +111,21 @@ jobs:
           # 移除编译机上的签名残留，保证真正的未签名包
           rm -rf dist/Payload/*.app/_CodeSignature dist/Payload/*.app/embedded.mobileprovision || true
           # 用 ldid 注入 entitlements（Keychain + Wi-Fi 信息），未越狱设备请改用自己的证书重签
-          if ! command -v ldid >/dev/null 2>&1; then
-            brew install ldid || {
-              curl -fL -o /tmp/ldid.zip https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_macosx_x86_64.zip || true
-              rm -rf /tmp/ldid && mkdir -p /tmp/ldid && unzip -q /tmp/ldid.zip -d /tmp/ldid && export PATH="/tmp/ldid:$PATH"
-            }
+          LDID=""
+          for url in https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_macosx_x86_64.zip                      https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_macosx_arm64.zip; do
+            rm -rf /tmp/ldid && mkdir -p /tmp/ldid
+            if curl -fL -o /tmp/ldid.zip "$url" && unzip -q /tmp/ldid.zip -d /tmp/ldid; then
+              LDID="$(ls /tmp/ldid/ldid* /tmp/ldid/bin/ldid 2>/dev/null | head -1)"
+              [ -n "$LDID" ] && break
+            fi
+          done
+          if [ -z "$LDID" ]; then
+            brew install ldid && LDID="$(command -v ldid)"
           fi
-          ldid -S Tools/TDSWiFi.entitlements dist/Payload/TDSCarKit.app/TDSCarKit
-          ldid -e dist/Payload/TDSCarKit.app/TDSCarKit | head -20
+          echo "使用 $LDID"
+          chmod +x "$LDID" || true
+          "$LDID" -S Tools/TDSWiFi.entitlements dist/Payload/TDSCarKit.app/TDSCarKit
+          "$LDID" -e dist/Payload/TDSCarKit.app/TDSCarKit | head -30
           ( cd dist && zip -qry "../$IPA" Payload )
           ls -lh "$IPA"
           shasum -a 256 "$IPA" | tee "$IPA.sha256"
