@@ -257,10 +257,9 @@ final class PxcConnection: @unchecked Sendable {
             if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
                 log("\(dashboard) 未命名命令 0x\(String(format: "%08x", request.command)) 文本=\(text.prefix(240))")
             }
-            if request.command == 0x10400 {
-                try reply(socket, request.command, payload: Data())
-                log("\(dashboard) 已对 0x10400 回空应答（0x10401），等待仪表继续下发媒体配置")
-            }
+            // 逆向原包确认：Panda 车机对控制帧一律"命令+1 空应答"，先统一回包再观察后续。
+            try reply(socket, request.command, payload: Data())
+            log("\(dashboard) 已对 0x\(String(format: "%08x", request.command)) 回空应答（0x\(String(format: "%08x", request.command &+ 1))）")
         }
     }
 
@@ -303,6 +302,11 @@ final class PxcConnection: @unchecked Sendable {
         let channel = object["channel"].map { "\($0)" } ?? "-"
         let flavor = object["flavor"].map { "\($0)" } ?? "-"
         log("\(dashboard) 仪表型号=\(name) HUID=\(huid) channel=\(channel) flavor=\(flavor)，已回应本机 RSA 身份")
+        // 原包在身份应答后会主动向车机发一组"反向开局"命令，ARKE 车机收到后才继续开媒体通道。
+        for command: UInt32 in [0x204C0, 0x20020, 0x20030, 0x20050, 0x205A0] {
+            try socket.write(TailingProtocol.control(command, payload: Data()))
+            log("\(dashboard) 已发反向开局 0x\(String(format: "%08x", command))（空载荷）")
+        }
     }
 
     private func checkSerialNumber(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
