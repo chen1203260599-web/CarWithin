@@ -124,8 +124,14 @@ jobs:
           fi
           echo "使用 $LDID"
           chmod +x "$LDID" || true
-          "$LDID" -S Tools/TDSWiFi.entitlements dist/Payload/TDSCarKit.app/TDSCarKit
-          "$LDID" -e dist/Payload/TDSCarKit.app/TDSCarKit | head -30
+          APP_BIN="dist/Payload/TDSCarKit.app/TDSCarKit"
+          if ! "$LDID" -S Tools/TDSWiFi.entitlements "$APP_BIN"; then
+            echo "ldid 失败，改用 codesign 注入 entitlements"
+            codesign --force --sign - --entitlements Tools/TDSWiFi.entitlements \
+              --identifier com.hanlinzhou.SameDeviceCarPlayPoC dist/Payload/TDSCarKit.app
+          fi
+          echo "--- 已嵌入的 entitlements ---"
+          (codesign -d --entitlements :- dist/Payload/TDSCarKit.app 2>/dev/null || "$LDID" -e "$APP_BIN") | head -30
           ( cd dist && zip -qry "../$IPA" Payload )
           ls -lh "$IPA"
           shasum -a 256 "$IPA" | tee "$IPA.sha256"
