@@ -1,11 +1,15 @@
 name: probe
 on: workflow_dispatch
 jobs:
-  p:
-    runs-on: ubuntu-latest
+  a:
+    runs-on: macos-15
     steps:
-      - run: echo hi
-  m:
-    runs-on: macos-14
+      - run: sw_vers
+  b:
+    runs-on: macos-15-intel
     steps:
-      - run: ls -d /Applications/Xcode*.app
+      - run: sw_vers
+  c:
+    runs-on: macos-latest
+    steps:
+      - run: sw_vers
