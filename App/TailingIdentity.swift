@@ -79,6 +79,15 @@ struct TailingIdentity {
         return signature as Data
     }
 
+    /// 新车机（如 GEELY EC-XA-4049）会把会话口令用本机公钥加密后下发给手机，这里做 PKCS#1 v1.5 解密。
+    func decryptPKCS1(_ cipher: Data) throws -> Data {
+        var error: Unmanaged<CFError>?
+        guard let plain = SecKeyCreateDecryptedData(key, .rsaEncryptionPKCS1, cipher as CFData, &error) else {
+            throw error!.takeRetainedValue()
+        }
+        return plain as Data
+    }
+
     func verify(_ signature: Data, huid: String) throws {
         guard let publicKey = SecKeyCopyPublicKey(key) else { throw TailingError.protocolFailure(CWL("本机公钥缺失")) }
         let message = Data(huid.utf8)

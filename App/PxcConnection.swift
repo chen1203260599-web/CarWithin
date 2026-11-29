@@ -262,6 +262,8 @@ final class PxcConnection: @unchecked Sendable {
             try checkSerialNumber(socket, request)
         case Command.heartbeat:
             try reply(socket, request.command, payload: Data())
+        case 0x104A0:
+            try newMediaChannel(request)
         default:
             let hex = request.payload.prefix(200).map { String(format: "%02x", $0) }.joined()
             log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）",
@@ -273,6 +275,38 @@ final class PxcConnection: @unchecked Sendable {
             // 逆向原包确认：Panda 车机对控制帧一律"命令+1 空应答"，先统一回包再观察后续。
             try reply(socket, request.command, payload: Data())
             log("\(dashboard) 已对 0x\(String(format: "%08x", request.command)) 回空应答（0x\(String(format: "%08x", request.command &+ 1))）")
+        }
+    }
+
+    /// 0x104A0：车机下发新的加密媒体通道（ctrlPort / dataPort / pwd）。
+    /// pwd 是用本机公钥加密的会话口令；这里先解密并打印，再尝试连上去看车机先发什么。
+    private func newMediaChannel(_ request: TailingProtocol.Control) throws {
+        let object = (try? TailingProtocol.object(request.payload)) ?? [:]
+        let ctrl = (object["ctrlPort"] as? NSNumber)?.intValue ?? -1
+        let data = (object["dataPort"] as? NSNumber)?.intValue ?? -1
+        let pwd = object["pwd"].map { "\($0)" } ?? ""
+        log("\(dashboard) ★ 车机下发加密媒体通道 ctrl=\(ctrl) data=\(data) pwd长度=\(pwd.count)")
+        if let cipher = Data(base64Encoded: pwd), let identity {
+            if let plain = try? identity.decryptPKCS1(cipher) {
+                log("\(dashboard) ★ pwd 解出 \(plain.count) 字节：\(plain.prefix(96).map { String(format: "%02x", $0) }.joined())")
+            } else {
+                log("\(dashboard) pwd 无法用 PKCS#1 v1.5 解出（密文 \(cipher.count) 字节）")
+            }
+        }
+        for (label, port) in [("ctrl", ctrl), ("data", data)] where port > 0 && port < 65536 {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                do {
+                    let channel = try self.tracked(TailingSocket.create())
+                    try channel.connect(localIP: self.localIP, remoteIP: self.targetIP, port: UInt16(port), timeout: 4)
+                    self.log("\(self.dashboard) ★ 加密通道 \(label):\(port) 已连接")
+                    if let first = try? channel.readExactly(64, timeout: 4) {
+                        self.log("\(self.dashboard) ★ 加密通道 \(label) 先发 \(first.count) 字节：\(first.map { String(format: "%02x", $0) }.joined())")
+                    }
+                } catch {
+                    self.log("\(self.dashboard) ★ 加密通道 \(label):\(port) 连接失败：\(error.localizedDescription)")
+                }
+            }
         }
     }
 
