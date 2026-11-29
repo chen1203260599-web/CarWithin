@@ -1,0 +1,155 @@
+name: Build unsigned IPA (iOS 16)
+
+on:
+  push:
+    branches: [main, ios16-panda]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Xcode 编译（Release / arm64 / 未签名）
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 选择 Xcode
+        shell: bash
+        run: |
+          set -e
+          echo "本机可用 Xcode："
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          for p in /Applications/Xcode_16.4.app /Applications/Xcode_16.3.app \
+                   /Applications/Xcode_16.2.app /Applications/Xcode_16.1.app \
+                   /Applications/Xcode_16.0.app /Applications/Xcode.app; do
+            if [ -d "$p" ]; then
+              sudo xcode-select -s "$p"
+              echo "已选择 $p"
+              break
+            fi
+          done
+          xcodebuild -version
+          xcode-select -p
+
+      - name: 注入 MFi 配件身份（Secrets）
+        env:
+          MFI_P7B: ${{ secrets.MFI_CERT_P7B_B64 }}
+          MFI_LEAF: ${{ secrets.MFI_LEAF_CER_B64 }}
+          MFI_KEY: ${{ secrets.MFI_PRIVATE_X963_B64 }}
+        run: |
+          set -e
+          mkdir -p App/BundledIdentity
+          if [ -z "$MFI_P7B" ] || [ -z "$MFI_LEAF" ] || [ -z "$MFI_KEY" ]; then
+            echo "::warning::缺少 MFi 身份 Secrets，本次产物不含配件身份，本机 CarPlay 无法建立会话"
+            exit 0
+          fi
+          printf '%s' "$MFI_P7B"  | base64 --decode > App/BundledIdentity/certificate.p7b
+          printf '%s' "$MFI_LEAF" | base64 --decode > App/BundledIdentity/leaf.cer
+          printf '%s' "$MFI_KEY"  | base64 --decode > App/BundledIdentity/private.x963
+          ls -l App/BundledIdentity
+          openssl x509 -in App/BundledIdentity/leaf.cer -inform DER -noout -subject -dates
+
+      - name: 生成 Xcode 工程
+        run: |
+          set -e
+          python3 --version
+          python3 Tools/generate_project.py
+          ls -la TDSCarKit.xcodeproj/xcshareddata/xcschemes/
+
+      - name: 编译（最低 iOS 16.0，CODE_SIGNING_ALLOWED=NO）
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            -quiet
+
+      - name: 校验产物（架构 / 最低系统 / 加密标志）
+        id: verify
+        run: |
+          set -e
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_OUTPUT"
+          test -n "$APP_PATH"
+          lipo -info "$APP_PATH/TDSCarKit"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist"
+          for identity in certificate.p7b leaf.cer private.x963; do
+            if [ -f "$APP_PATH/$identity" ]; then echo "身份文件已打包：$identity"; else echo "::warning::产物缺少 $identity"; fi
+          done
+          du -sh "$APP_PATH"
+
+      - name: 打包成未签名 IPA
+        id: package
+        run: |
+          set -e
+          APP_PATH="${{ steps.verify.outputs.APP_PATH }}"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" App/Info.plist)
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" App/Info.plist)
+          IPA="CarWithin-${VERSION}-${BUILD}-ios16-unsigned.ipa"
+          rm -rf dist && mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/
+          # 移除编译机上的签名残留，保证真正的未签名包
+          rm -rf dist/Payload/*.app/_CodeSignature dist/Payload/*.app/embedded.mobileprovision || true
+          ( cd dist && zip -qry "../$IPA" Payload )
+          ls -lh "$IPA"
+          shasum -a 256 "$IPA" | tee "$IPA.sha256"
+          echo "IPA=$IPA" >> "$GITHUB_OUTPUT"
+          echo "$IPA" > ipa_name.txt
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-unsigned-ios16
+          path: |
+            ${{ steps.package.outputs.IPA }}
+            ${{ steps.package.outputs.IPA }}.sha256
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: 写入构建摘要
+        run: |
+          {
+            echo "### 构建完成"
+            echo ""
+            echo "- 产物：\`${{ steps.package.outputs.IPA }}\`"
+            echo "- 架构：arm64（iphoneos Release）"
+            echo "- 最低系统：iOS 16.0"
+            echo "- 签名：未签名（CODE_SIGNING_ALLOWED=NO）"
+            if [ -f "${{ steps.verify.outputs.APP_PATH }}/certificate.p7b" ]; then
+              echo "- 配件身份：已内置（certificate.p7b / leaf.cer / private.x963）"
+            else
+              echo "- 配件身份：未内置"
+            fi
+            echo "- Xcode：$(xcodebuild -version | head -1)"
+            echo "- SHA256：\`$(cut -d' ' -f1 ${{ steps.package.outputs.IPA }}.sha256)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 发布到 Release（仅 tag / release 事件）
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.package.outputs.IPA }}
+            ${{ steps.package.outputs.IPA }}.sha256
+          generate_release_notes: true
+          fail_on_unmatched_files: true

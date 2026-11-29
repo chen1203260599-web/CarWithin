@@ -40,7 +40,10 @@ final class PxcConnection: @unchecked Sendable {
     }
 
     private let localIP: String
-    private let targetIP: String
+    private var targetIP: String
+    private var probePort: UInt16 = Port.probe
+    private var discoveryPackage: String?
+    private let discoversEasyConn: Bool
     private let phone: TailingPhoneInfo
     private let dashboard: String
     private let identityProvider: () throws -> TailingIdentity
@@ -61,7 +64,9 @@ final class PxcConnection: @unchecked Sendable {
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
+         discoversEasyConn: Bool = false,
          log: @escaping (String) -> Void) {
+        self.discoversEasyConn = discoversEasyConn
         self.localIP = localIP
         self.targetIP = targetIP
         self.phone = phone
@@ -84,18 +89,55 @@ final class PxcConnection: @unchecked Sendable {
         return parts.joined(separator: ".")
     }
 
-    static func validatedMediaSize(_ body: Data) throws -> MediaSize {
-        guard body.count >= 12 else { throw TailingError.protocolFailure("春风媒体配置不完整") }
+    struct CaptureConfiguration {
+        let size: MediaSize
+        let reportedFPS: UInt32?
+        let encoder: UInt32
+        let extensionFlag: UInt8
+    }
+
+    static func captureConfiguration(_ body: Data) throws -> CaptureConfiguration {
+        // The fork accepts older short configurations and unspecified FPS (zero).
+        // Encoding is a peer protocol field, not a proven 0/2-only enumeration.
+        guard body.count >= 4 else { throw TailingError.protocolFailure("仪表媒体配置缺少完整尺寸") }
         let width = Int(body.uint16LE(0)), height = Int(body.uint16LE(2))
-        let fps = Int(body.uint32LE(4)), codec = body.uint32LE(8)
-        guard (240...1920).contains(width), (240...1080).contains(height),
-              (1...60).contains(fps), codec == 0 || codec == 2 else {
-            throw TailingError.protocolFailure("春风媒体尺寸、帧率或编码格式无效")
+        guard (240...1920).contains(width), (240...1080).contains(height) else {
+            throw TailingError.protocolFailure("仪表媒体尺寸超出安全范围：\(width)×\(height)")
         }
-        return MediaSize(width: width & ~0xF, height: height & ~0xF, fps: fps)
+        let reportedFPS = body.count >= 8 ? body.uint32LE(4) : nil
+        let fps = reportedFPS.flatMap { (1...60).contains($0) ? Int($0) : nil } ?? (width == 800 && height == 386 ? 25 : 30)
+        let encoder = body.count >= 12 ? body.uint32LE(8) : 2
+        return CaptureConfiguration(size: MediaSize(width: width & ~1, height: height % 2 == 0 ? height : height + 1, fps: fps),
+            reportedFPS: reportedFPS, encoder: encoder == 0 ? 2 : encoder,
+            extensionFlag: body.count >= 30 ? body[body.startIndex + 29] : 0)
+    }
+
+    static func subnet(_ address: String) -> String {
+        let parts = address.split(separator: ".")
+        return parts.count == 4 ? parts.prefix(3).joined(separator: ".") : address
+    }
+
+    static func validatedMediaSize(_ body: Data) throws -> MediaSize {
+        try captureConfiguration(body).size
     }
 
     func start() throws {
+        // 手机热点网段会变（192.168.0.x / 192.168.1.x / 192.168.2.x）。若用户填的车机地址
+        // 与本机不在同一网段，探测必然超时，这里直接丢弃该地址改用网关。
+        if !targetIP.isEmpty, Self.subnet(targetIP) != Self.subnet(localIP) {
+            log("\(dashboard) 用户地址 \(targetIP) 与本机 \(localIP) 不同网段，改用网关探测")
+            targetIP = ""
+        }
+        if discoversEasyConn {
+            if let endpoint = EasyConnDiscovery.find(expected: targetIP.isEmpty ? nil : targetIP) {
+                targetIP = endpoint.address; probePort = endpoint.port; discoveryPackage = endpoint.package
+                log("EasyConn mDNS：\(endpoint.address):\(endpoint.port)，\(endpoint.package)")
+            } else {
+                if targetIP.isEmpty { targetIP = Self.gateway(for: localIP) ?? "" }
+                log("EasyConn 未发现 mDNS，尝试用户地址/网关的 10930 完整握手；失败不会视为已找到仪表")
+            }
+            guard !targetIP.isEmpty, targetIP != localIP else { throw TailingError.protocolFailure("未找到仪表地址") }
+        }
         let loaded = try identityProvider()
         condition.lock(); identity = loaded; condition.unlock()
 
@@ -112,10 +154,12 @@ final class PxcConnection: @unchecked Sendable {
 
         try probe()
 
-        let deadline = Date().addingTimeInterval(20)
+        // 部分 ARKE / 吉利车机只回连 10922（控制）与 10921（媒体），不开 10920（视频旧通道），
+        // 因此这里不再强制要求 10920 连上，只等身份、媒体配置与开流请求。
+        let deadline = Date().addingTimeInterval(40)
         condition.lock()
         defer { condition.unlock() }
-        while !closed && failure == nil && (huid == nil || !configured || !mediaStarted || video == nil) {
+        while !closed && failure == nil && (huid == nil || !configured || !mediaStarted) {
             if !condition.wait(until: deadline) {
                 throw TailingError.timeout("仪表未完成媒体协商，请确认仪表停在「手机互联」页面并退出官方投屏")
             }
@@ -130,8 +174,8 @@ final class PxcConnection: @unchecked Sendable {
             do {
                 let socket = try TailingSocket.create()
                 defer { socket.close() }
-                try socket.connect(localIP: localIP, remoteIP: targetIP, port: Port.probe, timeout: 3)
-                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": phone.package])
+                try socket.connect(localIP: localIP, remoteIP: targetIP, port: probePort, timeout: 3)
+                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": discoveryPackage ?? phone.package])
                 try socket.write(TailingProtocol.control(Command.probe, payload: body))
                 let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 4) }
                 let text = String(data: reply.payload, encoding: .utf8) ?? ""
@@ -218,9 +262,51 @@ final class PxcConnection: @unchecked Sendable {
             try checkSerialNumber(socket, request)
         case Command.heartbeat:
             try reply(socket, request.command, payload: Data())
+        case 0x104A0:
+            try newMediaChannel(request)
         default:
+            let hex = request.payload.prefix(200).map { String(format: "%02x", $0) }.joined()
             log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）",
-                       request.command, request.payload.count))
+                       request.command, request.payload.count) + " raw=" + hex)
+            let text = String(data: request.payload, encoding: .utf8) ?? ""
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
+                log("\(dashboard) 未命名命令 0x\(String(format: "%08x", request.command)) 文本=\(text.prefix(240))")
+            }
+            // 逆向原包确认：Panda 车机对控制帧一律"命令+1 空应答"，先统一回包再观察后续。
+            try reply(socket, request.command, payload: Data())
+            log("\(dashboard) 已对 0x\(String(format: "%08x", request.command)) 回空应答（0x\(String(format: "%08x", request.command &+ 1))）")
+        }
+    }
+
+    /// 0x104A0：车机下发新的加密媒体通道（ctrlPort / dataPort / pwd）。
+    /// pwd 是用本机公钥加密的会话口令；这里先解密并打印，再尝试连上去看车机先发什么。
+    private func newMediaChannel(_ request: TailingProtocol.Control) throws {
+        let object = (try? TailingProtocol.object(request.payload)) ?? [:]
+        let ctrl = (object["ctrlPort"] as? NSNumber)?.intValue ?? -1
+        let data = (object["dataPort"] as? NSNumber)?.intValue ?? -1
+        let pwd = object["pwd"].map { "\($0)" } ?? ""
+        log("\(dashboard) ★ 车机下发加密媒体通道 ctrl=\(ctrl) data=\(data) pwd长度=\(pwd.count)")
+        if let cipher = Data(base64Encoded: pwd), let identity {
+            if let plain = try? identity.decryptPKCS1(cipher) {
+                log("\(dashboard) ★ pwd 解出 \(plain.count) 字节：\(plain.prefix(96).map { String(format: "%02x", $0) }.joined())")
+            } else {
+                log("\(dashboard) pwd 无法用 PKCS#1 v1.5 解出（密文 \(cipher.count) 字节）")
+            }
+        }
+        for (label, port) in [("ctrl", ctrl), ("data", data)] where port > 0 && port < 65536 {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                do {
+                    let channel = try self.tracked(TailingSocket.create())
+                    try channel.connect(localIP: self.localIP, remoteIP: self.targetIP, port: UInt16(port), timeout: 4)
+                    self.log("\(self.dashboard) ★ 加密通道 \(label):\(port) 已连接")
+                    if let first = try? channel.readExactly(64, timeout: 4) {
+                        self.log("\(self.dashboard) ★ 加密通道 \(label) 先发 \(first.count) 字节：\(first.map { String(format: "%02x", $0) }.joined())")
+                    }
+                } catch {
+                    self.log("\(self.dashboard) ★ 加密通道 \(label):\(port) 连接失败：\(error.localizedDescription)")
+                }
+            }
         }
     }
 
@@ -263,6 +349,11 @@ final class PxcConnection: @unchecked Sendable {
         let channel = object["channel"].map { "\($0)" } ?? "-"
         let flavor = object["flavor"].map { "\($0)" } ?? "-"
         log("\(dashboard) 仪表型号=\(name) HUID=\(huid) channel=\(channel) flavor=\(flavor)，已回应本机 RSA 身份")
+        // 原包在身份应答后会主动向车机发一组"反向开局"命令，ARKE 车机收到后才继续开媒体通道。
+        for command: UInt32 in [0x204C0, 0x20020, 0x20030, 0x20050, 0x205A0] {
+            try socket.write(TailingProtocol.control(command, payload: Data()))
+            log("\(dashboard) 已发反向开局 0x\(String(format: "%08x", command))（空载荷）")
+        }
     }
 
     private func checkSerialNumber(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
@@ -286,17 +377,19 @@ final class PxcConnection: @unchecked Sendable {
         switch request.command {
         case Command.configCapture:
             let body = request.payload
-            let size = try Self.validatedMediaSize(body)
+            log("\(dashboard) 媒体配置 command=16，长度=\(body.count)，原始字节=\(body.prefix(64).map { String(format: "%02x", $0) }.joined())")
+            let capture = try Self.captureConfiguration(body)
+            let size = capture.size
             let width = Int(body.uint16LE(0)), height = Int(body.uint16LE(2))
-            let fps = size.fps, encoder = Int(body.uint32LE(8))
-            let ext = body.count >= 30 ? body[body.startIndex + 29] : 0
+            let fps = size.fps, encoder = capture.encoder
+            let ext = capture.extensionFlag
             let alignedWidth = size.width, alignedHeight = size.height
             condition.lock()
-            let changed = configured && negotiated != size
+            let changed = configured && (negotiated.width != size.width || negotiated.height != size.height)
             condition.unlock()
-            guard !changed else { throw TailingError.protocolFailure("春风会话内媒体尺寸发生变化，请重新连接") }
+            guard !changed else { throw TailingError.protocolFailure("仪表会话内媒体尺寸发生变化，请重新连接") }
             var payload = Data()
-            payload.appendLE(UInt32(encoder == 0 ? 2 : encoder))
+            payload.appendLE(encoder)
             payload.appendLE(UInt16(alignedWidth))
             payload.appendLE(UInt16(alignedHeight))
             payload.append(ext)
@@ -306,7 +399,7 @@ final class PxcConnection: @unchecked Sendable {
             configured = true
             condition.broadcast()
             condition.unlock()
-            log("\(dashboard) 仪表要求 \(width)×\(height)@\(fps) 编码器=\(encoder) → 回 17（\(alignedWidth)×\(alignedHeight)）")
+            log("\(dashboard) 仪表要求 \(width)×\(height)，原始帧率=\(capture.reportedFPS.map(String.init) ?? "缺省")，帧率参考=\(fps)，回应编码字段=\(encoder) → 回 17（\(alignedWidth)×\(alignedHeight)）")
         case Command.getVersion:
             var payload = Data()
             payload.appendLE(UInt32(3))
@@ -320,7 +413,7 @@ final class PxcConnection: @unchecked Sendable {
             log("\(dashboard) 扩展采集配置 \(request.payload.count) 字节 → 回 97")
         case Command.dataStart:
             condition.lock()
-            guard configured else { condition.unlock(); throw TailingError.protocolFailure("春风在媒体配置前请求开流") }
+            guard configured else { condition.unlock(); throw TailingError.protocolFailure("仪表在媒体配置前请求开流") }
             mediaStarted = true; condition.broadcast(); condition.unlock()
             try socket.write(TailingProtocol.auxiliary(Command.dataStart + 1, token: request.token, payload: Data()))
             log("\(dashboard) 仪表要求开流，已回 113（等待仪表逐帧拉画面）")
@@ -337,15 +430,13 @@ final class PxcConnection: @unchecked Sendable {
 
     // MARK: - 逐帧发送
 
+    /// ARKE / 吉利这代车机不回 114（拉帧请求），而是要求手机回 113 后直接按帧率推流；
+    /// 所以这里不再阻塞等待，只清掉可能残留的请求标记，让外层按 fps 自由推送。
     func waitForH264Request() throws {
         condition.lock()
-        defer { condition.unlock() }
-        let deadline = Date().addingTimeInterval(10)
-        while !closed && failure == nil && !frameRequested {
-            if !condition.wait(until: deadline) { throw TailingError.timeout("等待仪表逐帧拉取画面") }
-        }
-        try checkLocked()
         frameRequested = false
+        defer { condition.unlock() }
+        try checkLocked()
     }
 
     func sendH264(_ accessUnit: Data) throws {

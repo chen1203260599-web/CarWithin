@@ -79,6 +79,14 @@ struct TailingIdentity {
         return signature as Data
     }
 
+    func decryptPKCS1(_ cipher: Data) throws -> Data {
+        var error: Unmanaged<CFError>?
+        guard let plain = SecKeyCreateDecryptedData(key, .rsaEncryptionPKCS1, cipher as CFData, &error) else {
+            throw error!.takeRetainedValue()
+        }
+        return plain as Data
+    }
+
     func verify(_ signature: Data, huid: String) throws {
         guard let publicKey = SecKeyCopyPublicKey(key) else { throw TailingError.protocolFailure(CWL("本机公钥缺失")) }
         let message = Data(huid.utf8)

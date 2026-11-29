@@ -61,11 +61,16 @@ final class NativeReceiver {
     var onZeehoState: ((String) -> Void)?
     private let ninebot = NinebotOutput()
     var onNinebotState: ((String) -> Void)?
+    var onMotorcycleState: ((String) -> Void)?
+    private let motorcycle = MotorcycleOutput(name: "motorcycle")
+    private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
     private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
     private let cfmoto62 = CfmotoOutput(name: "cfmoto62")
     var onCfmotoState: ((String) -> Void)?
     private let tailing = TailingOutput()
     var onTailingState: ((String) -> Void)?
+    private let panda = PandaEasyConn()
+    var onPandaState: ((String) -> Void)?
     private lazy var carLink = CarLinkRelay(queue: queue)
     var onCarLifeState: ((String) -> Void)?
     var onCarLinkState: ((String) -> Void)?
@@ -80,6 +85,7 @@ final class NativeReceiver {
     var onLog: ((String) -> Void)?
     var onListening: ((UInt16) -> Void)?
     var onControlConnected: (() -> Void)?
+    var onSetupReceived: (() -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
     var onAirPlayReady: ((UUID) -> Void)?
     var onVideoOutputState: ((String) -> Void)?
@@ -88,7 +94,12 @@ final class NativeReceiver {
     /// BMS updates are serialized with output startup; CoreGraphics images are
     /// immutable and reused by the instrument encoder until the next update.
     func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
-        queue.async { [weak self] in self?.ninebot.setBMSOverlay(image, configuration: configuration) }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.ninebot.setBMSOverlay(image, configuration: configuration)
+            self.zeeho.setBMSOverlay(image, configuration: configuration)
+            self.zeeho62.setBMSOverlay(image, configuration: configuration)
+        }
     }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
@@ -127,6 +138,8 @@ final class NativeReceiver {
                     self.zeeho.start(localAddress: configuration.address,
                         targetAddress: configuration.zeehoAutomaticAddress ? "" : target,
                         profile: configuration.zeehoProfile, frameRate: configuration.zeehoFrameRate,
+                        bitrateOverride: configuration.zeehoBitrate.bitsPerSecond,
+                        encodeProfile: configuration.zeehoEncodeProfile,
                         videoMode: configuration.zeehoVideoMode,
                         sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height), phone: phone,
                         onState: { [weak self] in self?.onZeehoState?($0) },
@@ -145,7 +158,30 @@ final class NativeReceiver {
                 output.start(localAddress: configuration.address, targetAddress: target, phone: phone, profile: profile,
                              onState: { [weak self] in self?.onCfmotoState?($0) },
                              onLog: { [weak self] in self?.log($0) },
-                             requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "春风解码恢复") })
+                             requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "春风解码恢复") },
+                             onGiveUp: { [weak self] in
+                                 self?.queue.async { [weak self] in self?.fail("春风仪表持续连接失败超过 3 分钟，已停止 CarPlay") }
+                             })
+            }
+            if let profile = configuration.motorcycleProfile {
+                let address = configuration.motorcycleAddress ?? ""
+                let state: (String) -> Void = { [weak self] in self?.onMotorcycleState?($0) }
+                let log: (String) -> Void = { [weak self] in self?.log($0) }
+                let keyframe: () -> Void = { [weak self] in self?.requestKeyFrame(reason: "摩托车仪表解码恢复") }
+                if profile.transport == .easyConn {
+                    let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
+                        versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
+                        model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                        width: configuration.width, height: configuration.height, rotation: 1)
+                    self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
+                        profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe)
+                } else {
+                    let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
+                    self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
+                        device: configuration.motorcycleBluetoothID, profile: profile,
+                        eryaVideoPort: configuration.eryaVideoPort, eryaControlPort: configuration.eryaControlPort,
+                        onState: state, onLog: log, requestKeyframe: keyframe)
+                }
             }
             if let target = configuration.ninebotAddress {
                 self.ninebot.start(localAddress: configuration.address, targetAddress: target, mode: configuration.ninebotMode,
@@ -162,6 +198,15 @@ final class NativeReceiver {
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     width: configuration.width, height: configuration.height, rotation: 1)
                 self.tailing.start(localAddress: configuration.address, targetAddress: target, phone: phone)
+            }
+            if configuration.pandaEnabled, let target = configuration.pandaAddress {
+                self.panda.onLog = { [weak self] in self?.log($0) }
+                self.panda.onState = { [weak self] in self?.onPandaState?($0) }
+                self.panda.onTouches = { [weak self] in self?.touches(source: "panda", $0) }
+                self.panda.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: $0) }
+                self.panda.start(host: target, localIP: configuration.address,
+                                 width: configuration.width, height: configuration.height,
+                                 fps: configuration.maxFPS, ports: configuration.pandaPorts)
             }
             if configuration.carLifeEnabled {
                 self.carLife.onLog = { [weak self] in self?.log($0) }
@@ -368,9 +413,12 @@ final class NativeReceiver {
         zeeho.stop()
         zeeho62.stop()
         ninebot.stop()
+        motorcycle.stop()
+        motorcyclePXC.stop()
         cfmoto5.stop()
         cfmoto62.stop()
         tailing.stop()
+        panda.stop()
         carLink.stop()
         #if DEBUG
         diagnosticStarted = ProcessInfo.processInfo.systemUptime
@@ -444,6 +492,7 @@ final class NativeReceiver {
             guard state.cipher != nil, state.authenticated, let secret = state.verify?.mediaSecret else {
                 throw ProtocolError.malformed(CWL("在配件会话通过验证前收到 SETUP"))
             }
+            onSetupReceived?()
             if state.media == nil {
                 let media = CarPlayMediaSession(queue: queue, secret: secret, peerAddress: state.peerAddress,
                                                 audioEnabled: configuration.audioEnabled, hevc: configuration.videoCodec == .h265)
@@ -469,11 +518,16 @@ final class NativeReceiver {
                         else { self.zeeho.append(data, codec: codec, keyframe: keyframe) }
                     }
                     if configuration.ninebotAddress != nil { self.ninebot.append(data, codec: codec, keyframe: keyframe) }
+                    if let profile = configuration.motorcycleProfile {
+                        if profile.transport == .easyConn { self.motorcyclePXC.append(data, codec: codec, keyframe: keyframe) }
+                        else { self.motorcycle.append(data, codec: codec, keyframe: keyframe) }
+                    }
                     if let cfmoto = configuration.cfmotoProfile {
                         let output = cfmoto == .sixInch ? self.cfmoto62 : self.cfmoto5
                         output.append(data, codec: codec, keyframe: keyframe)
                     }
                     if configuration.tailingAddress != nil { self.tailing.append(data, codec: codec) }
+                    if configuration.pandaEnabled { self.panda.append(data, codec: codec, keyframe: keyframe) }
                     if configuration.carLifeEnabled { self.carLife.append(data, codec: codec) }
                     if configuration.carLinkRelayAddress != nil { self.carLink.append(data, codec: codec) }
                     guard self.localVideoEnabled else { return }
