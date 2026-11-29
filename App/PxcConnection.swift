@@ -143,10 +143,12 @@ final class PxcConnection: @unchecked Sendable {
 
         try probe()
 
-        let deadline = Date().addingTimeInterval(20)
+        // 部分 ARKE / 吉利车机只回连 10922（控制）与 10921（媒体），不开 10920（视频旧通道），
+        // 因此这里不再强制要求 10920 连上，只等身份、媒体配置与开流请求。
+        let deadline = Date().addingTimeInterval(40)
         condition.lock()
         defer { condition.unlock() }
-        while !closed && failure == nil && (huid == nil || !configured || !mediaStarted || video == nil) {
+        while !closed && failure == nil && (huid == nil || !configured || !mediaStarted) {
             if !condition.wait(until: deadline) {
                 throw TailingError.timeout("仪表未完成媒体协商，请确认仪表停在「手机互联」页面并退出官方投屏")
             }
