@@ -139,6 +139,7 @@ final class CfmotoOutput {
                 while active {
                     let conn = PxcConnection(localIP: localAddress, targetIP: targetAddress,
                                              phone: phone, dashboard: profile.label, discoversEasyConn: profile.discoversEasyConn, log: onLog)
+                    conn.onKeyframeRequest = { [weak self] in self?.requestKeyframe() }
                     guard installConnection(conn) else { break }
                     do {
                         try conn.start()

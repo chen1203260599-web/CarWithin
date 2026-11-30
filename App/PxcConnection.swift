@@ -37,6 +37,8 @@ final class PxcConnection: @unchecked Sendable {
         static let configExtend: UInt16 = 96
         static let dataStart: UInt16 = 112
         static let dataNext: UInt16 = 114
+        /// 32：车机在推流中途下发的调整请求（码率/帧率一类），payload 为 18 字节的若干 LE 字段。
+        static let midStreamAdjust: UInt16 = 32
     }
 
     private let localIP: String
@@ -48,6 +50,9 @@ final class PxcConnection: @unchecked Sendable {
     private let dashboard: String
     private let identityProvider: () throws -> TailingIdentity
     private let log: (String) -> Void
+
+    /// 车机在媒体通道上要求重发关键帧时回调（由输出层触发编码器强制 IDR）。
+    var onKeyframeRequest: (() -> Void)?
 
     private let condition = NSCondition()
     private var resources: [TailingSocket] = []
@@ -427,6 +432,18 @@ final class PxcConnection: @unchecked Sendable {
             frameRequested = true
             condition.broadcast()
             condition.unlock()
+        case Command.midStreamAdjust:
+            let hex = request.payload.map { String(format: "%02x", $0) }.joined()
+            var words: [String] = []
+            var offset = 0
+            while offset + 4 <= request.payload.count {
+                words.append("\(request.payload.uint32LE(offset))")
+                offset += 4
+            }
+            log("\(dashboard) 媒体通道请求调整 command=32 raw=\(hex) 字段=\(words.joined(separator: ",")) → 回 33 并要求关键帧")
+            try socket.write(TailingProtocol.auxiliary(Command.midStreamAdjust + 1, token: request.token, payload: Data()))
+            onKeyframeRequest?()
+            condition.lock(); frameRequested = true; condition.broadcast(); condition.unlock()
         default:
             let hex = request.payload.prefix(32).map { String(format: "%02x", $0) }.joined()
             log(String(format: "\(dashboard) 媒体通道 TCP%d 未命名命令 %d（%d 字节） raw=%@",
