@@ -538,6 +538,9 @@ final class PxcConnection: @unchecked Sendable {
         // 仪表在 114 上一帧都没多要就复位视频口，说明是"帧封装"层面的解析失败。
         // 车机侧到底要哪种封装，静态逆向还没拿到确证，这里做成"多封装轮转"：
         // 每次 YouTube 式尝试一种封装，只有在同一连接里被连续要够 20 帧才算成功并锁定。
+        condition.lock()
+        let token = pendingToken
+        condition.unlock()
         let variant = min(max(Self.frameVariant, 0), 3)
         let chunk = 8_000
         var packet = Data()
