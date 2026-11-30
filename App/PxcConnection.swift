@@ -428,8 +428,17 @@ final class PxcConnection: @unchecked Sendable {
             condition.broadcast()
             condition.unlock()
         default:
-            log(String(format: "\(dashboard) 媒体通道 TCP%d 未命名命令 %d（%d 字节）",
-                       Int(port), Int(request.command), request.payload.count))
+            let hex = request.payload.prefix(32).map { String(format: "%02x", $0) }.joined()
+            log(String(format: "\(dashboard) 媒体通道 TCP%d 未命名命令 %d（%d 字节） raw=%@",
+                       Int(port), Int(request.command), request.payload.count, hex))
+            // EasyConn 的通用约定是"命令 + 1"应答；车机在收到空应答前会一直重发，重发两次后就整条 TCP 复位。
+            // 未识别命令先按约定回空应答，避免被当成无响应而断开。
+            do {
+                try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
+                log(String(format: "\(dashboard) 已对媒体命令 %d 回空应答（%d）", Int(request.command), Int(request.command) + 1))
+            } catch {
+                log("\(dashboard) 媒体命令 \(request.command) 应答失败：\(error.localizedDescription)")
+            }
         }
     }
 
