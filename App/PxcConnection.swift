@@ -67,7 +67,6 @@ final class PxcConnection: @unchecked Sendable {
     private var negotiated = MediaSize(width: 800, height: 384, fps: 30)
     private var framesSent = 0
     private var pullMode = false
-    private var sentH264Prefix = false
     private var requestsSeen = 0
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
@@ -516,13 +515,17 @@ final class PxcConnection: @unchecked Sendable {
         guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
         condition.unlock()
         let body = Self.withParameterSets(accessUnit, sps: &spsCache, pps: &ppsCache)
+        // 熊猫车机（ECP/EasyConn）的视频口用的是和 10922 控制口同一套 16 字节帧头：
+        // u32 命令 / u32 总长度（含帧头）/ u32(命令 ^ 总长度) / u32 identifier，
+        // 后面才是 H.264 访问单元。之前用的「u32 长度 + 裸 AU」车机解析不出，
+        // 只会连收几帧后判定 invalid frame 并复位视频口。
+        let command: UInt32 = 0x0002_0000
+        let total = UInt32(16 + body.count)
         var packet = Data()
-        if !sentH264Prefix {
-            // 官方包 TailingProtocol.h264(includePrefix: true)：首帧在长度字段前多 8 个字节 0。
-            packet.append(Data(count: 8))
-            sentH264Prefix = true
-        }
-        packet.appendLE(UInt32(body.count))
+        packet.appendLE(command)
+        packet.appendLE(total)
+        packet.appendLE(command ^ total)
+        packet.appendLE(UInt32(0))
         packet.append(body)
         do {
             try socket.write(packet)
