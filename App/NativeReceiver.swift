@@ -255,7 +255,7 @@ final class NativeReceiver {
         do {
             let candidate = try NWListener(using: .tcp, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
             if let airPlayIdentity {
-                let features = CarPlayInfo.features(audio: configuration.audioEnabled)
+                let features = CarPlayInfo.features(audio: true)
                 let txt: [String: String] = ["deviceid": configuration.deviceID,
                     "features": String(format: "0x%x,0x%x", UInt32(truncatingIfNeeded: features), UInt32(truncatingIfNeeded: features >> 32)),
                     "flags": "0x4", "model": "TDSCarKit1,1", "srcvers": "509.11", "protovers": "1.1",
@@ -578,7 +578,10 @@ final class NativeReceiver {
             guard state.cipher == nil, let verify = state.verify else { throw ProtocolError.malformed(CWL("pair-verify 不可用")) }
             return RTSPResponse(body: try verify.handle(request.body), contentType: "application/pairing+tlv8")
         case ("GET", "/info"), ("POST", "/info"):
-            let info = CarPlayInfo.build(configuration)
+            // 音频输出关闭时也要在 /info 里声明音频能力：否则 iPhone 认为接收端无媒体能力，
+            // 不会下发 102/110 的 stream SETUP，画面也就起不来。
+            var infoConfig = configuration; infoConfig.audioEnabled = true
+            let info = CarPlayInfo.build(infoConfig)
             return RTSPResponse(body: try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0),
                                 contentType: "application/x-apple-binary-plist")
         case ("POST", "/auth-setup"):
