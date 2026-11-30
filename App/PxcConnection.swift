@@ -635,7 +635,7 @@ final class PxcConnection: @unchecked Sendable {
         if sent > 0 && seen >= 20 && !Self.frameVariantLocked {
             Self.frameVariantLocked = true
             log("\(dashboard) 变体 \(Self.variantNames[min(Self.frameVariant, 3)]) 已稳定收帧 \(seen) 个请求，锁定该封装")
-        } else if sent > 0 && seen < 20 && !Self.frameVariantLocked {
+        } else if seen > 0 && seen < 20 && !Self.frameVariantLocked {
             let next = (Self.frameVariant + 1) % Self.variantNames.count
             Self.frameVariant = next
             log("\(dashboard) 变体 \(Self.variantNames[min(Self.frameVariant, 3)]) 被拒（仅 \(seen) 个请求、送 \(sent) 帧），下次连接改用 \(Self.variantNames[next])")
