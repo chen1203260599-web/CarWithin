@@ -64,6 +64,8 @@ final class PxcConnection: @unchecked Sendable {
     private var configured = false
     private var mediaStarted = false
     private var frameRequested = false
+    /// 10920 上仪表逐帧请求（114）携带的 token，送帧时要原样回填。
+    private var pendingToken: UInt32 = 0
     private var negotiated = MediaSize(width: 800, height: 384, fps: 30)
     private var framesSent = 0
     private var pullMode = false
@@ -432,6 +434,7 @@ final class PxcConnection: @unchecked Sendable {
         case Command.dataNext:
             condition.lock()
             frameRequested = true
+            pendingToken = request.token
             let first = !pullMode
             pullMode = true
             requestsSeen += 1
@@ -515,17 +518,20 @@ final class PxcConnection: @unchecked Sendable {
         guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
         condition.unlock()
         let body = Self.withParameterSets(accessUnit, sps: &spsCache, pps: &ppsCache)
-        // 熊猫车机（ECP/EasyConn）的视频口用的是和 10922 控制口同一套 16 字节帧头：
-        // u32 命令 / u32 总长度（含帧头）/ u32(命令 ^ 总长度) / u32 identifier，
-        // 后面才是 H.264 访问单元。之前用的「u32 长度 + 裸 AU」车机解析不出，
-        // 只会连收几帧后判定 invalid frame 并复位视频口。
-        let command: UInt32 = 0x0002_0000
-        let total = UInt32(16 + body.count)
+        // 10920 和 10921 用的是同一套 8 字节辅助头：u16 命令 / u16 载荷长度 / u32 token。
+        // 仪表发 114（要下一帧），手机按"命令 + 1"回 115，载荷就是这一帧的 Annex B 数据。
+        // 之前发的是裸「u32 长度 + AU」，仪表按 8 字节头去解释，帧帧都是垃圾，
+        // 所以只收得到 5 个请求就判定 invalid frame 并复位 10920。
+        guard body.count <= 0xFFFE else {
+            throw TailingError.protocolFailure("单帧超过 65534 字节，无法按 8 字节辅助头封装")
+        }
+        condition.lock()
+        let token = pendingToken
+        condition.unlock()
         var packet = Data()
-        packet.appendLE(command)
-        packet.appendLE(total)
-        packet.appendLE(command ^ total)
-        packet.appendLE(UInt32(0))
+        packet.appendLE(UInt16(Command.dataNext + 1))
+        packet.appendLE(UInt16(body.count))
+        packet.appendLE(token)
         packet.append(body)
         do {
             try socket.write(packet)
