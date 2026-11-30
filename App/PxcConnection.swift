@@ -349,10 +349,15 @@ final class PxcConnection: @unchecked Sendable {
         let channel = object["channel"].map { "\($0)" } ?? "-"
         let flavor = object["flavor"].map { "\($0)" } ?? "-"
         log("\(dashboard) 仪表型号=\(name) HUID=\(huid) channel=\(channel) flavor=\(flavor)，已回应本机 RSA 身份")
-        // 原包在身份应答后会主动向车机发一组"反向开局"命令，ARKE 车机收到后才继续开媒体通道。
-        for command: UInt32 in [0x204C0, 0x20020, 0x20030, 0x20050, 0x205A0] {
-            try socket.write(TailingProtocol.control(command, payload: Data()))
-            log("\(dashboard) 已发反向开局 0x\(String(format: "%08x", command))（空载荷）")
+        // 反向开局只对 ARKE 那代车机验证过；EC-CT-8958 这类新机型在收到这组包后会立刻复位，
+        // 因此改成默认关闭，需要时用 defaults 打开（pandaReverseOpen = true）。
+        if UserDefaults.standard.bool(forKey: "pandaReverseOpen") {
+            for command: UInt32 in [0x204C0, 0x20020, 0x20030, 0x20050, 0x205A0] {
+                try socket.write(TailingProtocol.control(command, payload: Data()))
+                log("\(dashboard) 已发反向开局 0x\(String(format: "%08x", command))（空载荷）")
+            }
+        } else {
+            log("\(dashboard) 跳过反向开局（未验证机型），等待车机继续下发配置")
         }
     }
 
