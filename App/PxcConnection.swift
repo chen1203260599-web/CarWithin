@@ -503,9 +503,15 @@ final class PxcConnection: @unchecked Sendable {
     func waitForH264Request() throws {
         condition.lock()
         defer { condition.unlock() }
+        let deadline = Date().addingTimeInterval(3)
+        while !frameRequested {
+            try checkLocked()
+            if Date() > deadline {
+                throw TailingError.timeout("等待车机帧请求超时")
+            }
+            condition.wait(until: Date().addingTimeInterval(0.05))
+        }
         try checkLocked()
-        // 官方实现里 waitForH264Request 只清标记、不阻塞等待：
-        // 车机的 114 只是"可以继续送"的信号，节奏仍由手机的编码循环掌握。
         frameRequested = false
     }
 
