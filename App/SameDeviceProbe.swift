@@ -93,8 +93,8 @@ final class SameDeviceProbe {
             try send(AccessoryMessages.accessoryWiFiConfiguration(ssid: wifi.ssid, password: wifi.password, channel: wifi.channel))
             wifiConfigurationSent = true
         }
-        try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port, publicKey: publicKey,
-            deviceID: configuration.deviceID, wifi: wifi))
+        try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
+            deviceID: configuration.deviceID, publicKey: publicKey, wifi: wifi))
     }
     private func stage(_ message: String) { onLog?(message); onStage?(message) }
     private func finish(_ message: String) { onLog?(message); stop(); onFinished?(message) }
