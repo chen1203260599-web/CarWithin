@@ -1717,7 +1717,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             UIApplication.shared.isIdleTimerDisabled = true
             startButton.setTitle(CWL("停止 iPad 连接"), for: .normal)
             log(CWL("正在请求把本机 CarPlay 投送到 {1}（{2}:{3}）", [String(describing: target.name), String(describing: target.address), String(describing: target.port)]))
-            sameDevice.start(configuration: config, identity: identity, expectsLocalControl: false)
+            sameDevice.start(configuration: config, identity: identity, publicKey: "", expectsLocalControl: false)
             return
         }
         if modeControl.selectedSegmentIndex == 1 {
@@ -1757,11 +1757,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             sameDevice.stop(); receiver.stop(); controlBrowser.stop()
             let startupID = UUID()
             localStartupID = startupID
-            receiver.onListening = { [weak self] port in
+            receiver.onListening = { [weak self] port, airPlayKey in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 var live = config; live.port = port
                 self.controlBrowser.start()
-                self.sameDevice.start(configuration: live, identity: identity)
+                self.sameDevice.start(configuration: live, identity: identity, publicKey: airPlayKey ?? "")
             }
             prepareExternalOutput(configuration: config)
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
@@ -1792,7 +1792,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.setTitle(CWL("停止接收"), for: .normal)
         startButton.configuration?.image = UIImage(systemName: "stop.fill")
         UIApplication.shared.isIdleTimerDisabled = true; statusLabel.text = CWL("正在启动接收服务…")
-        receiver.onListening = { [weak self] port in
+        receiver.onListening = { [weak self] port, _ in
             guard let self, self.running else { return }
             var live = config; live.port = port
             self.statusLabel.text = CWL("正在等待 iPhone 连接")

@@ -37,17 +37,32 @@ public enum AccessoryMessages {
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 4, value: Data())]))
         return IAP2Message(id: 0x1d01, parameters: fields)
     }
-    public static func startSession(address: String, port: UInt16, deviceID: String, wifi: WiFi? = nil) throws -> IAP2Message {
+    /// 0x5703 AccessoryWiFiConfiguration: SSID, passphrase, security and channel told to the iPhone.
+    /// Real head units send this before 0x4301; iOS 16.x expects it before it joins the network.
+    public static func accessoryWiFiConfiguration(ssid: String, password: String, channel: UInt8) throws -> IAP2Message {
+        _ = try WiFi(ssid: ssid, password: password, channel: channel)
+        return IAP2Message(id: 0x5703, parameters: [string(1, ssid), string(2, password),
+            IAP2Parameter(id: 3, value: Data([password.isEmpty ? 0 : 2])),
+            IAP2Parameter(id: 4, value: Data([channel]))])
+    }
+    public static func startSession(address: String, port: UInt16, deviceID: String, publicKey: String,
+                                    wifi: WiFi? = nil) throws -> IAP2Message {
+        // Parameter 4 is the AirPlay public key (hex of the 32-byte Ed25519 key, same value as the
+        // Bonjour TXT `pk`). iOS 16.x drops a start request with an empty key, so it never dials back.
+        guard !publicKey.contains("\0") else { throw ProtocolError.malformed("AirPlay public key") }
         // sendCarPlayStartSessionManual calls appendU32TLV for parameter 2.
         let portBytes = Data([0, 0, UInt8(truncatingIfNeeded: port >> 8), UInt8(truncatingIfNeeded: port)])
-        var fields = [try group(0, [string(0, address)])]
+        var fields: [IAP2Parameter] = []
         if let wifi {
-            // Wireless group with single-byte channel and security fields.
+            // Wireless group with single-byte channel and security fields; the receiver address
+            // belongs here (parameter 3), not in parameter 0, which is the wired IPv6 list.
             fields.append(try group(1, [string(0, wifi.ssid), string(1, wifi.password),
                 IAP2Parameter(id: 2, value: Data([wifi.channel])), string(3, address),
                 IAP2Parameter(id: 4, value: Data([wifi.password.isEmpty ? 0 : 2]))]))
+        } else {
+            fields.append(try group(0, [string(0, address)]))
         }
-        fields += [IAP2Parameter(id: 2, value: portBytes), string(3, deviceID), string(4, ""), string(5, "509.11")]
+        fields += [IAP2Parameter(id: 2, value: portBytes), string(3, deviceID), string(4, publicKey), string(5, "509.11")]
         return IAP2Message(id: 0x4301, parameters: fields)
     }
 }

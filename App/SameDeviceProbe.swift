@@ -24,7 +24,11 @@ final class SameDeviceProbe {
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
 
-    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
+    private var publicKey = ""
+    private var wifiConfigurationSent = false
+
+    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, publicKey: String,
+               expectsLocalControl: Bool = true) {
         stop(); active = true; self.identity = identity; self.configuration = configuration
         self.expectsLocalControl = expectsLocalControl
         let run = generation
@@ -85,7 +89,11 @@ final class SameDeviceProbe {
     }
     private func requestSession(_ configuration: ReceiverConfiguration) throws {
         let wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
-        try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
+        if !wifiConfigurationSent {
+            try send(AccessoryMessages.accessoryWiFiConfiguration(ssid: wifi.ssid, password: wifi.password, channel: wifi.channel))
+            wifiConfigurationSent = true
+        }
+        try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port, publicKey: publicKey,
             deviceID: configuration.deviceID, wifi: wifi))
     }
     private func stage(_ message: String) { onLog?(message); onStage?(message) }

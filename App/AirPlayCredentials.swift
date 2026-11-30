@@ -69,6 +69,9 @@ enum WiFiCredentials {
 final class AirPlayCredentials {
     let signingKey: Curve25519.Signing.PrivateKey
     let identifier: String
+    var publicKeyHex: String {
+        signingKey.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+    }
     private func pairingQuery(_ identifier: String) -> [String: Any] {
         let account = SHA256.hash(data: Data(identifier.utf8)).map { String(format: "%02x", $0) }.joined()
         return [kSecClass as String: kSecClassGenericPassword,

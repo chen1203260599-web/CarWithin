@@ -83,7 +83,7 @@ final class NativeReceiver {
     // NetService must be published/stopped on a thread with a run loop (main).
     private var discoveryService: NetService?
     var onLog: ((String) -> Void)?
-    var onListening: ((UInt16) -> Void)?
+    var onListening: ((UInt16, String?) -> Void)?
     var onControlConnected: (() -> Void)?
     var onSetupReceived: (() -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
@@ -250,7 +250,7 @@ final class NativeReceiver {
             self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: listening)
         }
     }
-    private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
+    private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16, String?) -> Void)?) {
         let generation = self.generation
         do {
             let candidate = try NWListener(using: .tcp, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
@@ -271,6 +271,7 @@ final class NativeReceiver {
                     guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
                     let advertiseDiscovery = self.airPlayIdentity != nil
+                    let advertisingKey = self.airPlayIdentity?.publicKeyHex
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
                         if advertiseDiscovery {
@@ -281,7 +282,7 @@ final class NativeReceiver {
                             self.discoveryService?.stop(); self.discoveryService = service; service.publish()
                             self.onLog?(CWL("正在通过 {1} 发布 {2}", [String(describing: ReceiverConfiguration.discoveryType), String(describing: configuration.name)]))
                         }
-                        onReady?(actualPort)
+                        onReady?(actualPort, advertisingKey)
                     }
                 case .failed(let error):
                     if port != nil, case .posix(.EADDRINUSE) = error {
