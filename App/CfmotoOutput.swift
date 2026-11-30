@@ -166,7 +166,7 @@ final class CfmotoOutput {
                             if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
-                            try conn.waitForH264Request()
+                            try conn.waitForH264Request(interval: 1.0 / Double(max(1, effectiveFps)))
                             nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(effectiveFps)
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in

@@ -527,26 +527,23 @@ final class PxcConnection: @unchecked Sendable {
 
     /// ARKE / 吉利这代车机不回 114（拉帧请求），而是要求手机回 113 后直接按帧率推流；
     /// 所以这里不再阻塞等待，只清掉可能残留的请求标记，让外层按 fps 自由推送。
-    func waitForH264Request() throws {
+    /// 车机在拿到第一帧可解码画面之后就不再发 114 了（实测：送出一帧
+    /// NAL 7/8/6/5 之后，10920 上再无请求，5 秒后被 54 复位）。
+    /// 说明它首帧之后的节奏期望由手机掌握，所以这里改成"以 fps 为上限的推流"：
+    /// 有请求立刻送，没有请求最多等一个帧间隔就送下一帧。
+    func waitForH264Request(interval: Double = 1.0 / 30.0) throws {
         condition.lock()
         defer { condition.unlock() }
-        var waited = 0.0
-        var lastNotice = 0.0
+        try checkLocked()
+        if frameRequested {
+            frameRequested = false
+            return
+        }
+        let deadline = Date().addingTimeInterval(interval)
         while !frameRequested {
             try checkLocked()
-            condition.wait(until: Date().addingTimeInterval(0.05))
-            waited += 0.05
-            // 车机在拿到第一帧可解码的 IDR 之后就不再要帧了（实测：A 封装 +
-            // NAL 7/8/6/5 的第一帧送出去后，10920 上一个 114 都不再来）。
-            // 这更像"它已经在显示、只是不需要刷新"，而不是链路坏了，
-            // 所以这里不再超时报错，只做健康检查，并把闲置状态记下来。
-            if waited - lastNotice >= 2.0 {
-                lastNotice = waited
-                let count = framesSent
-                DispatchQueue.global(qos: .utility).async { [dashboard, log] in
-                    log("\(dashboard) 车机已 \(Int(waited)) 秒未请求帧（已送 \(count) 帧），保持连接等待")
-                }
-            }
+            if Date() >= deadline { break }
+            condition.wait(until: min(deadline, Date().addingTimeInterval(0.01)))
         }
         try checkLocked()
         frameRequested = false
