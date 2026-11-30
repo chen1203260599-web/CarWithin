@@ -509,6 +509,16 @@ final class PxcConnection: @unchecked Sendable {
         return body
     }
 
+    static func nalSummary(_ data: Data) -> String {
+        guard let units = try? AnnexB.units(in: data) else { return "?" }
+        let types = units.compactMap { $0.first.map { String($0 & 0x1F) } }
+        return types.joined(separator: "/")
+    }
+
+    /// 本连接是否已经送出过带 IDR(NAL 5) 的帧。
+    private var idrSent = false
+    var hasSentIDR: Bool { condition.lock(); defer { condition.unlock() }; return idrSent }
+
     /// ARKE / 吉利这代车机不回 114（拉帧请求），而是要求手机回 113 后直接按帧率推流；
     /// 所以这里不再阻塞等待，只清掉可能残留的请求标记，让外层按 fps 自由推送。
     func waitForH264Request() throws {
@@ -535,6 +545,7 @@ final class PxcConnection: @unchecked Sendable {
         guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
         condition.unlock()
         let body = Self.withParameterSets(accessUnit, sps: &spsCache, pps: &ppsCache)
+        let nalSummary = Self.nalSummary(body)
         // 仪表在 114 上一帧都没多要就复位视频口，说明是"帧封装"层面的解析失败。
         // 车机侧到底要哪种封装，静态逆向还没拿到确证，这里做成"多封装轮转"：
         // 每次 YouTube 式尝试一种封装，只有在同一连接里被连续要够 20 帧才算成功并锁定。
@@ -592,12 +603,13 @@ final class PxcConnection: @unchecked Sendable {
         } catch {
             throw terminalError(or: TailingError.channel("发送 H.264", error))
         }
+        if nalSummary.contains("5") { idrSent = true }
         condition.lock()
         let count = framesSent + 1
         framesSent = count
         condition.unlock()
-        if count <= 5 || count % 60 == 0 {
-            log("\(dashboard) 第 \(count) 帧 \(accessUnit.count) 字节 已送")
+        if count <= 20 || count % 60 == 0 {
+            log("\(dashboard) 第 \(count) 帧 \(accessUnit.count) 字节 NAL=\(nalSummary) 已送")
         }
     }
 

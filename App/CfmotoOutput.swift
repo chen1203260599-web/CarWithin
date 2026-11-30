@@ -171,7 +171,11 @@ final class CfmotoOutput {
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active, let image = latest else { return nil }
-                                return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                // 车机复位视频口的时间点稳定落在开始送帧后约 5 秒，
+                                // 高度怀疑它一直没拿到可解码的 IDR（只在等一个干净的 I 帧）。
+                                // 所以这里持续强制关键帧，直到真的送出一帧带 NAL 5 的数据。
+                                let needKey = first || !conn.hasSentIDR
+                                return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: needKey)
                             }
                             guard let result else {
                                 // 仪表已经拉帧，这里保留请求，最多等 3 秒以容忍锁屏重建期间的编码恢复与关键帧到达。
