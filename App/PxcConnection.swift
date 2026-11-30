@@ -61,6 +61,10 @@ final class PxcConnection: @unchecked Sendable {
     private var identity: TailingIdentity?
     private var huid: String?
     private var video: TailingSocket?
+    /// 各端口当前套接字，保活用（按端口索引）。
+    private var channels: [UInt16: TailingSocket] = [:]
+    private var keepaliveTimer: DispatchSourceTimer?
+    private var keepaliveTicks = 0
     private var configured = false
     private var mediaStarted = false
     private var frameRequested = false
@@ -209,6 +213,7 @@ final class PxcConnection: @unchecked Sendable {
                     throw TailingError.protocolFailure("仪表拒绝了投屏探测：\(text)")
                 }
                 log("\(dashboard) 仪表同意投屏，正在等它回连 \(Port.control)/\(Port.media)/\(Port.video)")
+                startKeepalive()
                 return
             } catch {
                 lastError = error
@@ -222,6 +227,62 @@ final class PxcConnection: @unchecked Sendable {
         throw lastError ?? TailingError.timeout("探测仪表")
     }
 
+    // MARK: - 保活
+
+    /// 三层保活，各按 1 秒节拍发一轮，日志里能看到哪一层在被车机接受：
+    /// ① 控制口 0x70000000（EasyConn 的会话心跳，应答应为 0x70000001）
+    /// ② 媒体口命令 64 空载荷（应答 65）
+    /// ③ 视频口命令 115、载荷长度 0 的空帧（和送帧同一套 8 字节头）
+    private func startKeepalive() {
+        condition.lock()
+        if keepaliveTimer != nil { condition.unlock(); return }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in self?.keepaliveTick() }
+        keepaliveTimer = timer
+        condition.unlock()
+        timer.resume()
+    }
+
+    private func keepaliveTick() {
+        condition.lock()
+        if closed { condition.unlock(); return }
+        let control = channels[Port.control]
+        let media = channels[Port.media]
+        let videoSocket = channels[Port.video]
+        keepaliveTicks += 1
+        let tick = keepaliveTicks
+        condition.unlock()
+
+        var sent: [String] = []
+        if let control {
+            do {
+                try control.write(TailingProtocol.control(Command.heartbeat, payload: Data()))
+                sent.append("控制口 0x70000000")
+            } catch { log("\(dashboard) 控制口保活写入失败：\(error.localizedDescription)") }
+        }
+        if let media {
+            do {
+                try media.write(TailingProtocol.auxiliary(Command.mediaHeartbeat, token: 0, payload: Data()))
+                sent.append("媒体口 64")
+            } catch { log("\(dashboard) 媒体口保活写入失败：\(error.localizedDescription)") }
+        }
+        if let videoSocket, framesSent == 0 {
+            // 视频口只在还没开始送帧时补空帧，避免和真实帧抢带宽。
+            do {
+                var packet = Data()
+                packet.appendLE(UInt16(Command.dataNext + 1))
+                packet.appendLE(UInt16(0))
+                packet.appendLE(UInt32(0))
+                try videoSocket.write(packet)
+                sent.append("视频口空帧 115")
+            } catch { log("\(dashboard) 视频口保活写入失败：\(error.localizedDescription)") }
+        }
+        if tick <= 10 || tick % 30 == 0 {
+            log("\(dashboard) 保活第 \(tick) 拍：\(sent.isEmpty ? "无可用通道" : sent.joined(separator: " / "))")
+        }
+    }
+
     // MARK: - 反向连接
 
     private func accept(_ server: TailingSocket, port: UInt16) {
@@ -229,6 +290,9 @@ final class PxcConnection: @unchecked Sendable {
             while true {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
                 log("\(dashboard) ★ 仪表回连 TCP\(port)（来自 \(targetIP)）")
+                condition.lock()
+                if channels[port] == nil && !closed { channels[port] = socket }
+                condition.unlock()
                 if port == Port.video {
                     condition.lock()
                     if video == nil && !closed { video = socket; condition.broadcast() }
@@ -679,12 +743,15 @@ final class PxcConnection: @unchecked Sendable {
 
     func close() {
         condition.lock()
+        let timer = keepaliveTimer
+        keepaliveTimer = nil
         if closed { condition.unlock(); return }
         closed = true
         let sockets = resources
         resources.removeAll()
         condition.broadcast()
         condition.unlock()
+        timer?.cancel()
         sockets.forEach { $0.close() }
     }
 }
