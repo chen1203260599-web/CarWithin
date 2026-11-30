@@ -71,6 +71,17 @@ final class PxcConnection: @unchecked Sendable {
     private var pullMode = false
     private var requestsSeen = 0
 
+    /// 送帧封装变体（0…3），存在 UserDefaults 里，跨连接轮换。
+    static var frameVariant: Int {
+        get { UserDefaults.standard.integer(forKey: "panda.frameVariant") }
+        set { UserDefaults.standard.set(newValue, forKey: "panda.frameVariant") }
+    }
+    static var frameVariantLocked: Bool {
+        get { UserDefaults.standard.bool(forKey: "panda.frameVariantLocked") }
+        set { UserDefaults.standard.set(newValue, forKey: "panda.frameVariantLocked") }
+    }
+    private static let variantNames = ["A=8字节头/115", "B=8字节头/115/分片8000", "C=16字节头/0x10011", "D=8字节头/回显114/分片"]
+
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
          discoversEasyConn: Bool = false,
@@ -442,7 +453,7 @@ final class PxcConnection: @unchecked Sendable {
             let count = requestsSeen
             condition.unlock()
             if first {
-                log("\(dashboard) 仪表开始逐帧请求（命令 114），改为按需送帧")
+                log("\(dashboard) 仪表开始逐帧请求（命令 114），改为按需送帧，当前封装变体 \(Self.variantNames[min(Self.frameVariant, 3)])")
             } else if count % 30 == 0 {
                 log("\(dashboard) 仪表已请求 \(count) 帧")
             }
@@ -524,21 +535,55 @@ final class PxcConnection: @unchecked Sendable {
         guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
         condition.unlock()
         let body = Self.withParameterSets(accessUnit, sps: &spsCache, pps: &ppsCache)
-        // 10920 和 10921 用的是同一套 8 字节辅助头：u16 命令 / u16 载荷长度 / u32 token。
-        // 仪表发 114（要下一帧），手机按"命令 + 1"回 115，载荷就是这一帧的 Annex B 数据。
-        // 之前发的是裸「u32 长度 + AU」，仪表按 8 字节头去解释，帧帧都是垃圾，
-        // 所以只收得到 5 个请求就判定 invalid frame 并复位 10920。
-        guard body.count <= 0xFFFE else {
-            throw TailingError.protocolFailure("单帧超过 65534 字节，无法按 8 字节辅助头封装")
-        }
-        condition.lock()
-        let token = pendingToken
-        condition.unlock()
+        // 仪表在 114 上一帧都没多要就复位视频口，说明是"帧封装"层面的解析失败。
+        // 车机侧到底要哪种封装，静态逆向还没拿到确证，这里做成"多封装轮转"：
+        // 每次 YouTube 式尝试一种封装，只有在同一连接里被连续要够 20 帧才算成功并锁定。
+        let variant = min(max(Self.frameVariant, 0), 3)
+        let chunk = 8_000
         var packet = Data()
-        packet.appendLE(UInt16(Command.dataNext + 1))
-        packet.appendLE(UInt16(body.count))
-        packet.appendLE(token)
-        packet.append(body)
+        switch variant {
+        case 0:
+            // 8 字节辅助头 + 命令 115（114 的应答），单包整帧
+            guard body.count <= 0xFFFE else { throw TailingError.protocolFailure("单帧超过 65534 字节") }
+            packet.appendLE(UInt16(Command.dataNext + 1))
+            packet.appendLE(UInt16(body.count))
+            packet.appendLE(token)
+            packet.append(body)
+        case 1:
+            // 同上，但按 ≤8000 字节分片（参考包里有 maxFrameBytes / frameTooLarge）
+            var offset = 0
+            while offset < body.count {
+                let end = min(offset + chunk, body.count)
+                let slice = body[offset..<end]
+                packet.appendLE(UInt16(Command.dataNext + 1))
+                packet.appendLE(UInt16(slice.count))
+                packet.appendLE(token)
+                packet.append(contentsOf: slice)
+                offset = end
+            }
+        case 2:
+            // 16 字节控制头：u32 命令 0x00010011 / u32 总长(含头) / u32(命令^总长) / u32 帧序号
+            guard body.count <= 8 * 1_024 * 1_024 else { throw TailingError.protocolFailure("单帧过长") }
+            let cmd: UInt32 = 0x0001_0011
+            let total = UInt32(16 + body.count)
+            packet.appendLE(cmd)
+            packet.appendLE(total)
+            packet.appendLE(cmd ^ total)
+            packet.appendLE(UInt32(framesSent))
+            packet.append(body)
+        default:
+            // 8 字节辅助头，但命令回显 114 原命令，分片 ≤8000
+            var offset = 0
+            while offset < body.count {
+                let end = min(offset + chunk, body.count)
+                let slice = body[offset..<end]
+                packet.appendLE(UInt16(Command.dataNext))
+                packet.appendLE(UInt16(slice.count))
+                packet.appendLE(token)
+                packet.append(contentsOf: slice)
+                offset = end
+            }
+        }
         do {
             try socket.write(packet)
         } catch {
@@ -580,6 +625,18 @@ final class PxcConnection: @unchecked Sendable {
     }
 
     private func fail(_ error: Error) {
+        condition.lock()
+        let sent = framesSent
+        let seen = requestsSeen
+        condition.unlock()
+        if sent > 0 && seen >= 20 && !Self.frameVariantLocked {
+            Self.frameVariantLocked = true
+            log("\(dashboard) 变体 \(Self.variantNames[min(Self.frameVariant, 3)]) 已稳定收帧 \(seen) 个请求，锁定该封装")
+        } else if sent > 0 && seen < 20 && !Self.frameVariantLocked {
+            let next = (Self.frameVariant + 1) % Self.variantNames.count
+            Self.frameVariant = next
+            log("\(dashboard) 变体 \(Self.variantNames[min(Self.frameVariant, 3)]) 被拒（仅 \(seen) 个请求、送 \(sent) 帧），下次连接改用 \(Self.variantNames[next])")
+        }
         condition.lock()
         let shouldFail = !closed && failure == nil
         if shouldFail { failure = error }
