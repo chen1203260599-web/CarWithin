@@ -205,7 +205,7 @@ final class CfmotoOutput {
                             if profile.discoversEasyConn {
                                 onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                 // 封装变体还没锁定前，失败就自动换下一种封装重连，一次安装就能跑遍 4 种。
-                                if !PxcConnection.frameVariantLocked {
+                                if PxcConnection.frameRotateEnabled && !PxcConnection.frameVariantLocked {
                                     clearConnection(conn)
                                     conn.close()
                                     sleepWhileActive(1.0)

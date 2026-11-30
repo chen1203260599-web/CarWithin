@@ -70,11 +70,16 @@ final class PxcConnection: @unchecked Sendable {
     private var framesSent = 0
     private var pullMode = false
     private var requestsSeen = 0
+    private var variantAdjusted = false
 
     /// 送帧封装变体（0…3），存在 UserDefaults 里，跨连接轮换。
     static var frameVariant: Int {
         get { UserDefaults.standard.integer(forKey: "panda.frameVariant") }
         set { UserDefaults.standard.set(newValue, forKey: "panda.frameVariant") }
+    }
+    static var frameRotateEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: "panda.frameRotate") }
+        set { UserDefaults.standard.set(newValue, forKey: "panda.frameRotate") }
     }
     static var frameVariantLocked: Bool {
         get { UserDefaults.standard.bool(forKey: "panda.frameVariantLocked") }
@@ -453,7 +458,8 @@ final class PxcConnection: @unchecked Sendable {
             let count = requestsSeen
             condition.unlock()
             if first {
-                log("\(dashboard) 仪表开始逐帧请求（命令 114），改为按需送帧，当前封装变体 \(Self.variantNames[min(Self.frameVariant, 3)])")
+                let used = Self.frameRotateEnabled ? min(max(Self.frameVariant, 0), 3) : 0
+            log("\(dashboard) 仪表开始逐帧请求（命令 114），改为按需送帧，当前封装变体 \(Self.variantNames[used])")
             } else if count % 30 == 0 {
                 log("\(dashboard) 仪表已请求 \(count) 帧")
             }
@@ -552,7 +558,7 @@ final class PxcConnection: @unchecked Sendable {
         condition.lock()
         let token = pendingToken
         condition.unlock()
-        let variant = min(max(Self.frameVariant, 0), 3)
+        let variant = Self.frameRotateEnabled ? min(max(Self.frameVariant, 0), 3) : 0
         let chunk = 8_000
         var packet = Data()
         switch variant {
@@ -644,10 +650,15 @@ final class PxcConnection: @unchecked Sendable {
         let sent = framesSent
         let seen = requestsSeen
         condition.unlock()
-        if sent > 0 && seen >= 20 && !Self.frameVariantLocked {
+        if !Self.frameRotateEnabled {
+            // 不轮换：固定使用变体 A（唯一被车机连续接受过 120 帧的封装）
+        } else if variantAdjusted {
+            // 一次连接只允许换一次，失败回调会被三条通道各触发一次
+        } else if sent > 0 && seen >= 20 && !Self.frameVariantLocked {
             Self.frameVariantLocked = true
             log("\(dashboard) 变体 \(Self.variantNames[min(Self.frameVariant, 3)]) 已稳定收帧 \(seen) 个请求，锁定该封装")
         } else if seen > 0 && seen < 20 && !Self.frameVariantLocked {
+            variantAdjusted = true
             let next = (Self.frameVariant + 1) % Self.variantNames.count
             Self.frameVariant = next
             log("\(dashboard) 变体 \(Self.variantNames[min(Self.frameVariant, 3)]) 被拒（仅 \(seen) 个请求、送 \(sent) 帧），下次连接改用 \(Self.variantNames[next])")
