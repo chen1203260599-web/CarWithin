@@ -461,6 +461,29 @@ final class PxcConnection: @unchecked Sendable {
 
     // MARK: - 逐帧发送
 
+    /// 缓存 SPS/PPS：车机侧解码器在非首个 IDR 上如果拿不到参数集就会解不出来，
+    /// 表现为"画面出一帧后黑屏，几秒后车机主动复位 TCP"。这里在每个 IDR 前补齐参数集。
+    private var spsCache: Data?
+    private var ppsCache: Data?
+    private static func withParameterSets(_ accessUnit: Data, sps: inout Data?, pps: inout Data?) -> Data {
+        guard let units = try? AnnexB.units(in: accessUnit), !units.isEmpty else { return accessUnit }
+        var hasSPS = false, hasPPS = false, hasIDR = false
+        for unit in units {
+            guard let head = unit.first else { continue }
+            switch head & 0x1F {
+            case 7: sps = unit; hasSPS = true
+            case 8: pps = unit; hasPPS = true
+            case 5: hasIDR = true
+            default: break
+            }
+        }
+        guard hasIDR, !hasSPS || !hasPPS, let sps, let pps else { return accessUnit }
+        var body = Data([0, 0, 0, 1]); body.append(sps)
+        body.append(contentsOf: [0, 0, 0, 1]); body.append(pps)
+        body.append(accessUnit)
+        return body
+    }
+
     /// ARKE / 吉利这代车机不回 114（拉帧请求），而是要求手机回 113 后直接按帧率推流；
     /// 所以这里不再阻塞等待，只清掉可能残留的请求标记，让外层按 fps 自由推送。
     func waitForH264Request() throws {
@@ -478,9 +501,10 @@ final class PxcConnection: @unchecked Sendable {
         condition.lock()
         guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
         condition.unlock()
+        let body = Self.withParameterSets(accessUnit, sps: &spsCache, pps: &ppsCache)
         var packet = Data()
-        packet.appendLE(UInt32(accessUnit.count))
-        packet.append(accessUnit)
+        packet.appendLE(UInt32(body.count))
+        packet.append(body)
         do {
             try socket.write(packet)
         } catch {
