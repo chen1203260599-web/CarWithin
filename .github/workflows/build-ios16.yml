@@ -59,6 +59,8 @@ jobs:
           openssl x509 -in App/BundledIdentity/leaf.cer -inform DER -noout -subject -dates
 
       - name: 生成 Xcode 工程
+        env:
+          TDS_BUNDLE_IDENTIFIER: com.chen1203260599.CarWithinPanda
         run: |
           set -e
           python3 --version
@@ -128,7 +130,7 @@ jobs:
           if ! "$LDID" -S Tools/TDSWiFi.entitlements "$APP_BIN"; then
             echo "ldid 失败，改用 codesign 注入 entitlements"
             codesign --force --sign - --entitlements Tools/TDSWiFi.entitlements \
-              --identifier com.hanlinzhou.SameDeviceCarPlayPoC dist/Payload/TDSCarKit.app
+              --identifier com.chen1203260599.CarWithinPanda dist/Payload/TDSCarKit.app
           fi
           echo "--- 已嵌入的 entitlements ---"
           (codesign -d --entitlements :- dist/Payload/TDSCarKit.app 2>/dev/null || "$LDID" -e "$APP_BIN") | head -30

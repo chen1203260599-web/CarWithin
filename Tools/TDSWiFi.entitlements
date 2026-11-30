@@ -5,10 +5,10 @@
 	<key>com.apple.developer.networking.wifi-info</key>
 	<true/>
 	<key>application-identifier</key>
-	<string>TROLLTROLLTROLL.com.hanlinzhou.SameDeviceCarPlayPoC</string>
+	<string>TROLLTROLLTROLL.com.chen1203260599.CarWithinPanda</string>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>TROLLTROLLTROLL.com.hanlinzhou.SameDeviceCarPlayPoC</string>
+		<string>TROLLTROLLTROLL.com.chen1203260599.CarWithinPanda</string>
 	</array>
 </dict>
 </plist>
