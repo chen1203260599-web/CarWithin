@@ -530,13 +530,23 @@ final class PxcConnection: @unchecked Sendable {
     func waitForH264Request() throws {
         condition.lock()
         defer { condition.unlock() }
-        let deadline = Date().addingTimeInterval(3)
+        var waited = 0.0
+        var lastNotice = 0.0
         while !frameRequested {
             try checkLocked()
-            if Date() > deadline {
-                throw TailingError.timeout("等待车机帧请求超时")
-            }
             condition.wait(until: Date().addingTimeInterval(0.05))
+            waited += 0.05
+            // 车机在拿到第一帧可解码的 IDR 之后就不再要帧了（实测：A 封装 +
+            // NAL 7/8/6/5 的第一帧送出去后，10920 上一个 114 都不再来）。
+            // 这更像"它已经在显示、只是不需要刷新"，而不是链路坏了，
+            // 所以这里不再超时报错，只做健康检查，并把闲置状态记下来。
+            if waited - lastNotice >= 2.0 {
+                lastNotice = waited
+                let count = framesSent
+                DispatchQueue.global(qos: .utility).async { [dashboard, log] in
+                    log("\(dashboard) 车机已 \(Int(waited)) 秒未请求帧（已送 \(count) 帧），保持连接等待")
+                }
+            }
         }
         try checkLocked()
         frameRequested = false
