@@ -67,6 +67,7 @@ final class PxcConnection: @unchecked Sendable {
     private var negotiated = MediaSize(width: 800, height: 384, fps: 30)
     private var framesSent = 0
     private var pullMode = false
+    private var sentH264Prefix = false
     private var requestsSeen = 0
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
@@ -501,17 +502,8 @@ final class PxcConnection: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         try checkLocked()
-        // 车机一旦发出过 114（逐帧请求），就必须按它的节奏一帧一帧送；
-        // 否则按 30 FPS 盲目推流会把车机的解码缓冲灌满，几秒后它复位整条 TCP。
-        guard pullMode else { frameRequested = false; return }
-        let deadline = Date().addingTimeInterval(3.0)
-        while pullMode && !frameRequested && !closed && Date() < deadline {
-            condition.wait(until: Date().addingTimeInterval(0.02))
-        }
-        if !frameRequested {
-            // 车机临时停止请求（比如切后台/暂停），不要卡死整个发送循环。
-            throw TailingError.timeout(CWL("等待车机帧请求超时"))
-        }
+        // 官方实现里 waitForH264Request 只清标记、不阻塞等待：
+        // 车机的 114 只是"可以继续送"的信号，节奏仍由手机的编码循环掌握。
         frameRequested = false
     }
 
@@ -525,6 +517,11 @@ final class PxcConnection: @unchecked Sendable {
         condition.unlock()
         let body = Self.withParameterSets(accessUnit, sps: &spsCache, pps: &ppsCache)
         var packet = Data()
+        if !sentH264Prefix {
+            // 官方包 TailingProtocol.h264(includePrefix: true)：首帧在长度字段前多 8 个字节 0。
+            packet.append(Data(count: 8))
+            sentH264Prefix = true
+        }
         packet.appendLE(UInt32(body.count))
         packet.append(body)
         do {
