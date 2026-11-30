@@ -10,6 +10,7 @@ final class CarPlayMediaSession {
     private let peerAddress: String
     private var eventListener: MediaTCPListener?
     private var videoListener: MediaTCPListener?
+    private var silentListeners: [MediaTCPListener] = []
     private var event: MediaTCPConnection?
     private var video: MediaTCPConnection?
     private var timing: MediaTiming?
@@ -61,6 +62,19 @@ final class CarPlayMediaSession {
                     replies.append(["type": type, "dataPort": output.dataPort, "controlPort": output.controlPort,
                                     "streamConnectionID": connectionID])
                     onLog?(CWL("音频流 {1} 已就绪：{2} {3} Hz / {4} 声道", [String(describing: type), String(describing: format.name), String(describing: format.sampleRate), String(describing: format.channels)]))
+                    continue
+                }
+                // 音频输出关闭时也必须接受 100/101/102：直接回错误会让 iPhone 不再请求 110 屏幕流。
+                if [100, 101, 102].contains(type.intValue), !audioEnabled,
+                   let connectionID = stream["streamConnectionID"] as? NSNumber {
+                    let listener = try MediaTCPListener(queue: queue, peerAddress: peerAddress)
+                    listener.onConnection = { connection in
+                        connection.onBytes = { _ in }
+                        connection.start()
+                    }
+                    silentListeners.append(listener)
+                    replies.append(["type": type, "dataPort": listener.port, "streamConnectionID": connectionID])
+                    onLog?(CWL("音频流 {1} 静默接收（输出关闭，端口 {2} 已分配）", [String(describing: type), String(describing: listener.port)]))
                     continue
                 }
                 guard type.intValue == 110, let connectionID = stream["streamConnectionID"] as? NSNumber else {
@@ -191,7 +205,7 @@ final class CarPlayMediaSession {
     func stop() {
         audio.values.forEach { $0.stop() }; audio.removeAll()
         CarPlayAudio.endMediaSession()
-        eventListener?.stop(); videoListener?.stop(); event?.stop(); video?.stop(); timing?.stop()
+        silentListeners.forEach { $0.stop() }; silentListeners.removeAll(); eventListener?.stop(); videoListener?.stop(); event?.stop(); video?.stop(); timing?.stop()
         eventListener = nil; videoListener = nil; event = nil; video = nil; timing = nil; screen = nil; eventCipher = nil
     }
     func feedback() throws -> Data? {
