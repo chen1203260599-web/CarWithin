@@ -66,6 +66,8 @@ final class PxcConnection: @unchecked Sendable {
     private var frameRequested = false
     private var negotiated = MediaSize(width: 800, height: 384, fps: 30)
     private var framesSent = 0
+    private var pullMode = false
+    private var requestsSeen = 0
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -430,8 +432,17 @@ final class PxcConnection: @unchecked Sendable {
         case Command.dataNext:
             condition.lock()
             frameRequested = true
+            let first = !pullMode
+            pullMode = true
+            requestsSeen += 1
             condition.broadcast()
+            let count = requestsSeen
             condition.unlock()
+            if first {
+                log("\(dashboard) 仪表开始逐帧请求（命令 114），改为按需送帧")
+            } else if count % 30 == 0 {
+                log("\(dashboard) 仪表已请求 \(count) 帧")
+            }
         case Command.midStreamAdjust:
             let hex = request.payload.map { String(format: "%02x", $0) }.joined()
             var words: [String] = []
@@ -488,9 +499,20 @@ final class PxcConnection: @unchecked Sendable {
     /// 所以这里不再阻塞等待，只清掉可能残留的请求标记，让外层按 fps 自由推送。
     func waitForH264Request() throws {
         condition.lock()
-        frameRequested = false
         defer { condition.unlock() }
         try checkLocked()
+        // 车机一旦发出过 114（逐帧请求），就必须按它的节奏一帧一帧送；
+        // 否则按 30 FPS 盲目推流会把车机的解码缓冲灌满，几秒后它复位整条 TCP。
+        guard pullMode else { frameRequested = false; return }
+        let deadline = Date().addingTimeInterval(3.0)
+        while pullMode && !frameRequested && !closed && Date() < deadline {
+            condition.wait(until: Date().addingTimeInterval(0.02))
+        }
+        if !frameRequested {
+            // 车机临时停止请求（比如切后台/暂停），不要卡死整个发送循环。
+            throw TailingError.timeout(CWL("等待车机帧请求超时"))
+        }
+        frameRequested = false
     }
 
     func sendH264(_ accessUnit: Data) throws {
