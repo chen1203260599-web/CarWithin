@@ -65,6 +65,8 @@ final class PxcConnection: @unchecked Sendable {
     private var channels: [UInt16: TailingSocket] = [:]
     private var keepaliveTimer: DispatchSourceTimer?
     private var keepaliveTicks = 0
+    private var heartbeatReplies = 0
+    private var mediaHeartbeats = 0
     private var configured = false
     private var mediaStarted = false
     private var frameRequested = false
@@ -350,6 +352,10 @@ final class PxcConnection: @unchecked Sendable {
         case Command.checkSN:
             try checkSerialNumber(socket, request)
         case Command.heartbeat:
+            heartbeatReplies += 1
+            if heartbeatReplies <= 5 || heartbeatReplies % 30 == 0 {
+                log("\(dashboard) 车机控制口心跳应答第 \(heartbeatReplies) 次（0x70000001）")
+            }
             try reply(socket, request.command, payload: Data())
         case 0x104A0:
             try newMediaChannel(request)
@@ -500,6 +506,10 @@ final class PxcConnection: @unchecked Sendable {
             payload.appendLE(UInt32(1))
             try socket.write(TailingProtocol.auxiliary(Command.getVersion + 1, token: request.token, payload: payload))
         case Command.mediaHeartbeat:
+            mediaHeartbeats += 1
+            if mediaHeartbeats <= 5 || mediaHeartbeats % 30 == 0 {
+                log("\(dashboard) 媒体口心跳第 \(mediaHeartbeats) 次（回 65）")
+            }
             try socket.write(TailingProtocol.auxiliary(Command.mediaHeartbeat + 1, token: request.token, payload: Data()))
         case Command.configExtend:
             let payload = try TailingProtocol.json(["state": 0])
