@@ -1022,7 +1022,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             scale = min(scale, 1920 / Double(width), 1080 / Double(height))
         }
         width = max(320, Int(Double(width) * scale) / 2 * 2); height = max(320, Int(Double(height) * scale) / 2 * 2)
-        if !followsCarScreen, let ratio = selectedAspectRatio {
+        if !followsCarScreen, let option = selectedResolutionOption(), option.exact {
+            // 精确尺寸档（1024×496）：直接用档位里的值，不按比例换算。
+            width = max(320, option.width / 2 * 2)
+            height = max(320, option.height / 2 * 2)
+        } else if !followsCarScreen, let ratio = selectedAspectRatio {
             (width, height) = ReceiverConfiguration.fixedDisplaySize(area: capArea, ratio: ratio,
                 maxWidth: outputMode == .browser ? 3840 : 1920,
                 maxHeight: outputMode == .browser ? 3840 : 1080)
@@ -1049,6 +1053,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func refreshScreenMenu() { reloadVisibleSettings() }
     private var selectedAspectRatio: ReceiverConfiguration.AspectRatio? {
         ReceiverConfiguration.aspectRatios.first { $0.title == aspectRatioControl.selectedTitle }
+    }
+    private func selectedResolutionOption() -> ReceiverConfiguration.Resolution? {
+        let options = ReceiverConfiguration.resolutions
+        let index = resolutionControl.selectedSegmentIndex
+        return options.indices.contains(index) ? options[index] : nil
     }
     private func selectedResolution() -> (width: Int, height: Int) {
         let options = ReceiverConfiguration.resolutions

@@ -78,14 +78,23 @@ struct ReceiverConfiguration {
         var title: String { [CWL("跟随系统"), CWL("白天"), CWL("夜间")][rawValue] }
     }
 
-    struct Resolution { let label: String; let width: Int; let height: Int }
+    struct Resolution {
+        let label: String
+        let width: Int
+        let height: Int
+        /// 精确尺寸档位：选中后按这两个数出画面，不再走"像素预算 + 比例"换算。
+        var exact: Bool = false
+    }
     /// Offered display sizes, landscape. Index order matches the settings control.
     static let resolutions = [
         Resolution(label: "480P", width: 800, height: 480),
         Resolution(label: "720P", width: 1280, height: 720),
         Resolution(label: "1080P", width: 1920, height: 1080),
         Resolution(label: "2K", width: 2560, height: 1440),
-        Resolution(label: "4K", width: 3840, height: 2160)
+        Resolution(label: "4K", width: 3840, height: 2160),
+        // 熊猫车机（EC-XA-4049 / EC-CT-8958）媒体配置报的就是 1024×496，
+        // 加一档精确尺寸，省得靠比例换算凑。
+        Resolution(label: "车机屏", width: 1024, height: 496, exact: true)
     ]
     static let defaultResolutionIndex = 1
 
