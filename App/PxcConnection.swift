@@ -77,6 +77,9 @@ final class PxcConnection: @unchecked Sendable {
     private var pullMode = false
     private var requestsSeen = 0
     private var variantAdjusted = false
+    private var lastAck32Payload: Data?
+    private var lastAck32At: Date?
+    private var ack32Retries = 0
 
     /// 送帧封装变体（0…3），存在 UserDefaults 里，跨连接轮换。
     static var frameVariant: Int {
@@ -92,6 +95,13 @@ final class PxcConnection: @unchecked Sendable {
         set { UserDefaults.standard.set(newValue, forKey: "panda.frameVariantLocked") }
     }
     private static let variantNames = ["A=8字节头/115", "B=8字节头/115/分片8000", "C=16字节头/0x10011", "D=8字节头/回显114/分片"]
+
+    /// 车机在媒体通道下发 command=32（0x20）时，33（0x21）应答的载荷形态：
+    /// 0=空应答，1=原样回显 18 字节，2=JSON {"state":0}。
+    static var ack32Mode: Int {
+        get { UserDefaults.standard.integer(forKey: "panda.ack32") }
+        set { UserDefaults.standard.set(newValue, forKey: "panda.ack32") }
+    }
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -545,8 +555,25 @@ final class PxcConnection: @unchecked Sendable {
                 words.append("\(request.payload.uint32LE(offset))")
                 offset += 4
             }
-            log("\(dashboard) 媒体通道请求调整 command=32 raw=\(hex) 字段=\(words.joined(separator: ",")) → 回 33 并要求关键帧")
-            try socket.write(TailingProtocol.auxiliary(Command.midStreamAdjust + 1, token: request.token, payload: Data()))
+            // 车机若在两秒内用相同载荷重发 32，说明上一次应答没被接受，自动换下一种载荷形态。
+            let now = Date()
+            if lastAck32Payload == request.payload, let last = lastAck32At, now.timeIntervalSince(last) < 2.0 {
+                ack32Retries = min(ack32Retries + 1, 2)
+                log("\(dashboard) 车机重发命令 32，切换到应答模式 \(ack32Retries)")
+            } else {
+                ack32Retries = 0
+            }
+            lastAck32Payload = request.payload
+            lastAck32At = now
+            let mode = min(max(Self.ack32Mode, ack32Retries), 2)
+            let ackPayload: Data
+            switch mode {
+            case 1: ackPayload = request.payload           // 原样回显 18 字节
+            case 2: ackPayload = (try? TailingProtocol.json(["state": 0])) ?? Data()
+            default: ackPayload = Data()                   // 空应答
+            }
+            log("\(dashboard) 媒体通道请求调整 command=32 raw=\(hex) 字段=\(words.joined(separator: ",")) → 回 33（模式 \(mode)，\(ackPayload.count) 字节）并要求关键帧")
+            try socket.write(TailingProtocol.auxiliary(Command.midStreamAdjust + 1, token: request.token, payload: ackPayload))
             onKeyframeRequest?()
             condition.lock(); frameRequested = true; condition.broadcast(); condition.unlock()
         default:
