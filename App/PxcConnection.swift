@@ -321,7 +321,7 @@ final class PxcConnection: @unchecked Sendable {
             if port == Port.control {
                 var readingHeader = true
                 while true {
-                    let request = try TailingProtocol.readControl { count in
+                    let request = try TailingProtocol.readControl(onHead: rawDumpHook(port)) { count in
                         defer { readingHeader = false }
                         return try socket.readExactly(count, waitForFirstByte: readingHeader)
                     }
@@ -331,7 +331,7 @@ final class PxcConnection: @unchecked Sendable {
             } else {
                 var readingHeader = true
                 while true {
-                    let request = try TailingProtocol.readAuxiliary { count in
+                    let request = try TailingProtocol.readAuxiliary(onHead: rawDumpHook(port)) { count in
                         defer { readingHeader = false }
                         return try socket.readExactly(count, waitForFirstByte: readingHeader)
                     }
@@ -343,6 +343,17 @@ final class PxcConnection: @unchecked Sendable {
             if let tailing = error as? TailingError, case .closed = tailing { return }
             if !isClosed { log("\(dashboard) TCP\(port) 链路中断：\(error.localizedDescription)") }
             fail(error)
+        }
+    }
+
+    /// 原始帧导出（defaults 键 `pandaRawDump`）：把每个进来的帧头和载荷前 48 字节原样打成 hex，
+    /// 用来反推车机侧帧格式（类别字、长度语义、校验字），不必再靠猜。
+    private func rawDumpHook(_ port: UInt16) -> (Data) -> Void {
+        guard UserDefaults.standard.bool(forKey: "pandaRawDump") else { return { _ in } }
+        return { [weak self] head in
+            guard let self else { return }
+            let hex = head.map { String(format: "%02x", $0) }.joined(separator: " ")
+            self.log("\(self.dashboard) TCP\(port) 原始头 \(head.count) 字节：\(hex)")
         }
     }
 

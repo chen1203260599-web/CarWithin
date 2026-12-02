@@ -24,8 +24,9 @@ enum TailingProtocol {
         return data
     }
 
-    static func readControl(_ read: (Int) throws -> Data) throws -> Control {
+    static func readControl(onHead: ((Data) -> Void)? = nil, _ read: (Int) throws -> Data) throws -> Control {
         let head = try read(16)
+        onHead?(head)
         guard head.count == 16 else { throw TailingError.protocolFailure(CWL("控制头截断")) }
         let command = head.uint32LE(0), length = Int(head.uint32LE(4))
         guard (16...65_536).contains(length), head.uint32LE(8) == command ^ UInt32(length) else {
@@ -49,20 +50,50 @@ enum TailingProtocol {
         }
     }
 
+    /// 媒体头扩展位：参考实现（憨憨随行）的链路解析器在控制通道用 16 字节头
+    /// `[类别+命令][总长][命令^总长][标识]`（与本文件 control 完全一致），
+    /// 另有一条 12 字节头分支，末字形如 `word0 ^ word1`。
+    /// 打开后媒体帧头由 8 字节变 12 字节：`[命令 u16][长度 u16][token u32][xor u32]`。
+    static var mediaHeaderExtension: Bool {
+        get { UserDefaults.standard.bool(forKey: "pandaMediaHeaderExt") }
+        set { UserDefaults.standard.set(newValue, forKey: "pandaMediaHeaderExt") }
+    }
+
+    static func mediaHeaderXOR(command: UInt16, length: UInt16, token: UInt32) -> UInt32 {
+        token ^ (UInt32(command) | (UInt32(length) << 16))
+    }
+
     static func auxiliary(_ command: UInt16, token: UInt32 = 0, payload: Data = Data()) throws -> Data {
         guard payload.count <= 8_192 else { throw TailingError.protocolFailure(CWL("媒体控制帧过长")) }
         var data = Data()
         data.appendLE(command); data.appendLE(UInt16(payload.count)); data.appendLE(token)
+        if mediaHeaderExtension {
+            data.appendLE(mediaHeaderXOR(command: command, length: UInt16(payload.count), token: token))
+        }
         data.append(payload)
         return data
     }
 
-    static func readAuxiliary(_ read: (Int) throws -> Data) throws -> Auxiliary {
-        let head = try read(8)
-        guard head.count == 8 else { throw TailingError.protocolFailure(CWL("媒体控制头截断")) }
+    static func readAuxiliary(onHead: ((Data) -> Void)? = nil, _ read: (Int) throws -> Data) throws -> Auxiliary {
+        var data = Data()
+        func fill(_ count: Int) throws -> Data {
+            let chunk = try read(count)
+            data.append(chunk)
+            return chunk
+        }
+        let extended = mediaHeaderExtension
+        let head = try fill(extended ? 12 : 8)
+        guard head.count == (extended ? 12 : 8) else { throw TailingError.protocolFailure(CWL("媒体控制头截断")) }
+        onHead?(data)
         let length = Int(head.uint16LE(2))
+        if extended {
+            let xor = head.uint32LE(8)
+            guard xor == mediaHeaderXOR(command: head.uint16LE(0), length: UInt16(head.uint16LE(2)), token: head.uint32LE(4)) else {
+                throw TailingError.protocolFailure(CWL("媒体头异或校验错误"))
+            }
+        }
         guard length <= 8_192 else { throw TailingError.protocolFailure(CWL("媒体控制载荷过长")) }
-        let payload = try read(length)
+        let payload = try fill(length)
         guard payload.count == length else { throw TailingError.protocolFailure(CWL("媒体控制载荷截断")) }
         return Auxiliary(command: head.uint16LE(0), token: head.uint32LE(4), payload: payload)
     }
