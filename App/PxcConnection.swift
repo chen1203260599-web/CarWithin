@@ -549,12 +549,15 @@ final class PxcConnection: @unchecked Sendable {
             }
         case Command.midStreamAdjust:
             let hex = request.payload.map { String(format: "%02x", $0) }.joined()
-            var words: [String] = []
-            var offset = 0
-            while offset + 4 <= request.payload.count {
-                words.append("\(request.payload.uint32LE(offset))")
-                offset += 4
-            }
+            // 参考实现（憨憨随行 / PandaPlay+）里 0x20 不是「码率调整」，是触摸/交互事件：
+            // 固定 18 字节、带 action 枚举与坐标，坐标要以采集尺寸为界校验
+            // （字符串证据：Invalid cmd32 length / Unknown cmd32 action: / media_touch_rejected_action /
+            //  Touch coordinates outside capture dimensions）。
+            let touch = PandaEcp.Touch.parse(request.payload)
+            condition.lock()
+            let extent = PandaEcp.MediaExtent(width: negotiated.width, height: negotiated.height)
+            condition.unlock()
+            let bounds = touch.inside(extent) ? "坐标在采集范围内" : "坐标越界（采集 \(extent.width)×\(extent.height)）"
             // 车机若在两秒内用相同载荷重发 32，说明上一次应答没被接受，自动换下一种载荷形态。
             let now = Date()
             if lastAck32Payload == request.payload, let last = lastAck32At, now.timeIntervalSince(last) < 2.0 {
@@ -572,7 +575,7 @@ final class PxcConnection: @unchecked Sendable {
             case 2: ackPayload = (try? TailingProtocol.json(["state": 0])) ?? Data()
             default: ackPayload = Data()                   // 空应答
             }
-            log("\(dashboard) 媒体通道请求调整 command=32 raw=\(hex) 字段=\(words.joined(separator: ",")) → 回 33（模式 \(mode)，\(ackPayload.count) 字节）并要求关键帧")
+            log("\(dashboard) 触摸事件 command=32 \(touch.summary)，\(bounds)，raw=\(hex) → 回 33（模式 \(mode)，\(ackPayload.count) 字节）并要求关键帧")
             try socket.write(TailingProtocol.auxiliary(Command.midStreamAdjust + 1, token: request.token, payload: ackPayload))
             onKeyframeRequest?()
             condition.lock(); frameRequested = true; condition.broadcast(); condition.unlock()
