@@ -14,6 +14,17 @@ final class PxcConnection: @unchecked Sendable {
         let fps: Int
     }
 
+    /// 车机方言。`motoplay` = 春风/吉利这套原厂仪表；`niumao` = 牛猫车机（com.doubao.carhost 1.1.13，
+    /// EC-UP-3765 / 1024×496@30）那一套：命令号在 0x3E0 / 0x3F0 / 0x600 / 0x450 / 0x410 / 0x610 区间，
+    /// 视频不走 10920 主动推，而是塞在 10921 的 0x41 心跳应答和 10922 的 0x601 应答里。
+    enum Dialect: String {
+        case motoplay
+        case niumao
+        static var current: Dialect {
+            Dialect(rawValue: UserDefaults.standard.string(forKey: "pandaDialect") ?? "") ?? .motoplay
+        }
+    }
+
     private enum Port {
         static let video: UInt16 = 10920
         static let media: UInt16 = 10921
@@ -60,6 +71,7 @@ final class PxcConnection: @unchecked Sendable {
     private var failure: Error?
     private var identity: TailingIdentity?
     private var huid: String?
+    private var serial: String = ""
     private var video: TailingSocket?
     /// 各端口当前套接字，保活用（按端口索引）。
     private var channels: [UInt16: TailingSocket] = [:]
@@ -153,6 +165,29 @@ final class PxcConnection: @unchecked Sendable {
             extensionFlag: body.count >= 30 ? body[body.startIndex + 29] : 0)
     }
 
+    /// 10930 的登记帧载荷。牛猫车机按 EasyConn 的 phone* 字段校验，少一个都当陌生端，
+    /// 所以这里按参考实现的 l() 逐字段补齐（package 用 net.easyconn.carman.neutral）。
+    static func probePayload(dialect: Dialect, phone: TailingPhoneInfo, package: String) throws -> Data {
+        switch dialect {
+        case .motoplay:
+            return try TailingProtocol.json(["phoneType": "Android", "packageName": package])
+        case .niumao:
+            return try TailingProtocol.json([
+                "phoneModel": phone.model,
+                "phoneOs": "iOS",
+                "phoneOsVersion": phone.systemVersion,
+                "phoneType": "iOS",
+                "phoneUUID": UUID().uuidString,
+                "package": package,
+                "phoneBrand": "Apple",
+                "pxcVersion": "1.0.2",
+                "token": "",
+                "versionCode": phone.versionCode,
+                "supportH264IFrame": true
+            ])
+        }
+    }
+
     static func subnet(_ address: String) -> String {
         let parts = address.split(separator: ".")
         return parts.count == 4 ? parts.prefix(3).joined(separator: ".") : address
@@ -216,12 +251,14 @@ final class PxcConnection: @unchecked Sendable {
                 let socket = try TailingSocket.create()
                 defer { socket.close() }
                 try socket.connect(localIP: localIP, remoteIP: targetIP, port: probePort, timeout: 3)
-                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": discoveryPackage ?? phone.package])
+                let body = try Self.probePayload(dialect: Dialect.current, phone: phone, package: discoveryPackage ?? phone.package)
                 try socket.write(TailingProtocol.control(Command.probe, payload: body))
                 let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 4) }
                 let text = String(data: reply.payload, encoding: .utf8) ?? ""
                 log("\(dashboard) 探测#\(attempt) ← 0x\(String(format: "%08x", reply.command)) \(text)")
-                guard reply.command == Command.probeAck, try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
+                let object = (try? TailingProtocol.object(reply.payload)) ?? [:]
+                let accepted = (object["status"] as? Bool == true) || (object["isOk"] as? Bool == true) || object.isEmpty
+                guard reply.command == Command.probeAck, accepted else {
                     throw TailingError.protocolFailure("仪表拒绝了投屏探测：\(text)")
                 }
                 log("\(dashboard) 仪表同意投屏，正在等它回连 \(Port.control)/\(Port.media)/\(Port.video)")
@@ -360,6 +397,7 @@ final class PxcConnection: @unchecked Sendable {
     // MARK: - 控制面
 
     private func control(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
+        if Dialect.current == .niumao, try niumaoControl(socket, request) { return }
         switch request.command {
         case Command.channelControl:
             try reply(socket, request.command, payload: Data())
@@ -391,6 +429,54 @@ final class PxcConnection: @unchecked Sendable {
             // 逆向原包确认：Panda 车机对控制帧一律"命令+1 空应答"，先统一回包再观察后续。
             try reply(socket, request.command, payload: Data())
             log("\(dashboard) 已对 0x\(String(format: "%08x", request.command)) 回空应答（0x\(String(format: "%08x", request.command &+ 1))）")
+        }
+    }
+
+    /// 牛猫车机方言的控制面应答表（命令号只比低 16 位，sub 原样回显）。
+    /// 依据：classes.dex 的 J.j(int cmd, int sub, byte[] body, int id) 分发函数。
+    private func niumaoControl(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws -> Bool {
+        switch request.command & 0xFFFF {
+        case 0x3F0:                      // 启动镜像 → 0x3F1，并强制一个 IDR
+            try reply(socket, request.command, payload: Data())
+            onKeyframeRequest?()
+            log("\(dashboard) 牛猫 0x3F0 启动镜像 → 0x3F1，已要求关键帧")
+            return true
+        case 0x600:                      // 媒体请求 → 0x601 ch=0x7F 贴一帧视频
+            condition.lock()
+            let frame = latestFrame
+            let token = latestFrameToken
+            condition.unlock()
+            let command: UInt32 = 0x007F_0601
+            try socket.write(TailingProtocol.control(command, identifier: token, payload: frame ?? Data()))
+            log("\(dashboard) 牛猫 0x600 → 0x601 ch=0x7F，帧 \(frame?.count ?? 0)B")
+            return true
+        case 0x450:                      // 时间同步 → 0x451
+            let now = Int(Date().timeIntervalSince1970 * 1000)
+            let body = try TailingProtocol.json([
+                "time": now, "currentTime": now, "currentTimeZone": TimeZone.current.identifier
+            ])
+            try reply(socket, request.command, payload: body)
+            log("\(dashboard) 牛猫 0x450 → 0x451 时间同步")
+            return true
+        case 0x410:
+            try reply(socket, request.command, payload: try TailingProtocol.json(["status": true]))
+            return true
+        case 0x610:
+            try reply(socket, request.command, payload: Data())
+            return true
+        case 0x3E0:
+            let text = String(data: request.payload, encoding: .utf8) ?? ""
+            if let object = try? TailingProtocol.object(request.payload), let sn = object["sn"].map({ "\($0)" }) {
+                condition.lock(); serial = sn; condition.unlock()
+            }
+            try reply(socket, request.command, payload: Data())
+            log("\(dashboard) 牛猫 0x3E0 SN 校验：\(text.prefix(120))")
+            return true
+        case 0x60:
+            try reply(socket, request.command, payload: Data())
+            return true
+        default:
+            return false
         }
     }
 
@@ -528,10 +614,16 @@ final class PxcConnection: @unchecked Sendable {
             try socket.write(TailingProtocol.auxiliary(Command.getVersion + 1, token: request.token, payload: payload))
         case Command.mediaHeartbeat:
             mediaHeartbeats += 1
-            if mediaHeartbeats <= 5 || mediaHeartbeats % 30 == 0 {
-                log("\(dashboard) 媒体口心跳第 \(mediaHeartbeats) 次（回 65）")
+            var payload = Data()
+            if Dialect.current == .niumao {
+                condition.lock()
+                payload = latestFrame ?? Data()
+                condition.unlock()
             }
-            try socket.write(TailingProtocol.auxiliary(Command.mediaHeartbeat + 1, token: request.token, payload: Data()))
+            if mediaHeartbeats <= 5 || mediaHeartbeats % 30 == 0 {
+                log("\(dashboard) 媒体口心跳第 \(mediaHeartbeats) 次（回 65，附带 \(payload.count)B）")
+            }
+            try socket.write(TailingProtocol.auxiliary(Command.mediaHeartbeat + 1, token: request.token, payload: payload))
         case Command.configExtend:
             let payload = try TailingProtocol.json(["state": 0])
             try socket.write(TailingProtocol.auxiliary(Command.configExtend + 1, token: request.token, payload: payload))
@@ -638,6 +730,9 @@ final class PxcConnection: @unchecked Sendable {
 
     /// 本连接是否已经送出过带 IDR(NAL 5) 的帧。
     private var idrSent = false
+    /// 牛猫车机方言下，最近一帧编码结果先存这里，等车机来要（0x600 / 0x40）再贴着应答发出去。
+    private var latestFrame: Data?
+    private var latestFrameToken: UInt32 = 0
     var hasSentIDR: Bool { condition.lock(); defer { condition.unlock() }; return idrSent }
 
     /// ARKE / 吉利这代车机不回 114（拉帧请求），而是要求手机回 113 后直接按帧率推流；
@@ -725,6 +820,20 @@ final class PxcConnection: @unchecked Sendable {
                 packet.append(contentsOf: slice)
                 offset = end
             }
+        }
+        if Dialect.current == .niumao {
+            // 牛猫车机不主动开 10920 收流：帧先存着，等它在 10921 的 0x40 心跳
+            // 或 10922 的 0x600 来要，再贴着应答发出去（见 media()/niumaoControl）。
+            condition.lock()
+            latestFrame = body
+            latestFrameToken = token
+            condition.unlock()
+            if nalSummary.contains("5") { idrSent = true }
+            condition.lock()
+            framesSent += 1
+            condition.broadcast()
+            condition.unlock()
+            return
         }
         do {
             try socket.write(packet)
