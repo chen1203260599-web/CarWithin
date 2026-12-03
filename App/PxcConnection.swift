@@ -188,7 +188,14 @@ final class PxcConnection: @unchecked Sendable {
                 "pxcVersion": "1.0.2",
                 "token": "",
                 "versionCode": phone.versionCode,
-                "supportH264IFrame": true
+                "supportH264IFrame": true,
+                // 以下字段取自 PDP 1.0.17（top.shareway.pdp）的手机侧实现 p/nl.java，
+                // 牛猫/吉利是否逐个校验未知，默认按原厂字段集补齐，值留空避免伪造。
+                "supportFunction": 0,
+                "appVersionFingerPrint": "",
+                "pubkey": "",
+                "encryptedHUID": "",
+                "bluetoothName": ""
             ])
         }
     }
@@ -481,8 +488,32 @@ final class PxcConnection: @unchecked Sendable {
             try reply(socket, request.command, payload: Data())
             return true
         default:
+            // PDP 1.0.17 的做法：未知命令不忽略、也不回 cmd+1，而是固定回 0x80000010 空帧，
+            // 头 16 字节 [cmd][len=16][len^cmd][id=请求载荷前 4 字节]。牛猫车机按这个行为更像原厂。
+            if Self.fallbackEmptyFrame {
+                try fallbackReply(socket, request)
+                return true
+            }
             return false
         }
+    }
+
+    /// 未知控制命令的兜底应答：0x80000010 + 16 字节头，id 回填请求载荷前 4 字节。
+    /// 默认开启；`pandaFallbackEmpty = false` 可退回旧的「命令+1 空应答」路径。
+    static var fallbackEmptyFrame: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: "pandaFallbackEmpty") == nil { return true }
+            return UserDefaults.standard.bool(forKey: "pandaFallbackEmpty")
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "pandaFallbackEmpty") }
+    }
+
+    private func fallbackReply(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
+        let command: UInt32 = 0x8000_0010
+        // id 字段原样回填请求载荷的前 4 字节（按小端读成 UInt32 再写回，字节序不变）。
+        let identifier = request.payload.count >= 4 ? request.payload.uint32LE(0) : 0
+        try socket.write(TailingProtocol.control(command, identifier: identifier, payload: Data()))
+        log(String(format: "\(dashboard) 未知命令 0x%08x → 兜底 0x80000010 空帧", request.command))
     }
 
     /// 0x104A0：车机下发新的加密媒体通道（ctrlPort / dataPort / pwd）。
