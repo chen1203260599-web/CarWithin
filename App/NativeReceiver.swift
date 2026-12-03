@@ -173,8 +173,10 @@ final class NativeReceiver {
                         versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                         model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                         width: configuration.width, height: configuration.height, rotation: 1)
+                    var pxcProfile = profile.pxcProfile
+                    pxcProfile.dialect = configuration.pxcDialect
                     self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
-                        profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe)
+                        profile: pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe)
                 } else {
                     let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                     self.motorcycle.start(localAddress: configuration.address, targetAddress: target,

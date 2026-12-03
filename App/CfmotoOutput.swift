@@ -19,6 +19,8 @@ struct CfmotoProfile: Equatable {
     let label: String
 
     var discoversEasyConn = false
+    /// 车机方言：春风/吉利原厂仪表用 motoplay，牛猫车机（com.doubao.carhost）用 niumao。
+    var dialect: PxcConnection.Dialect = .motoplay
 
     static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
     static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "春风 6.2 寸")
@@ -138,7 +140,8 @@ final class CfmotoOutput {
                 let maxReconnectDuration: TimeInterval = 180
                 while active {
                     let conn = PxcConnection(localIP: localAddress, targetIP: targetAddress,
-                                             phone: phone, dashboard: profile.label, discoversEasyConn: profile.discoversEasyConn, log: onLog)
+                                             phone: phone, dashboard: profile.label, dialect: profile.dialect,
+                                             discoversEasyConn: profile.discoversEasyConn, log: onLog)
                     conn.onKeyframeRequest = { [weak self] in self?.requestKeyframe() }
                     guard installConnection(conn) else { break }
                     do {
@@ -166,8 +169,14 @@ final class CfmotoOutput {
                             if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
-                            try conn.waitForH264Request(interval: 1.0 / Double(max(1, effectiveFps)))
-                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(effectiveFps)
+                            if profile.dialect == .niumao {
+                                // 牛猫车机不逐帧拉（没有 114 请求）：按帧率自己节流，
+                                // 帧只在车机 10921 心跳 / 10922 的 0x600 来要时才贴出去。
+                                nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, effectiveFps))
+                            } else {
+                                try conn.waitForH264Request(interval: 1.0 / Double(max(1, effectiveFps)))
+                                nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(max(1, effectiveFps))
+                            }
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active, let image = latest else { return nil }

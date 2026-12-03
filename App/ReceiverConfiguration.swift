@@ -56,6 +56,8 @@ struct ReceiverConfiguration {
     /// Square PNG (≤ 192 px) for the car button on the CarPlay home screen; nil hides it.
     var oemIconPNG: Data?
     var oemIconLabel = "CarWithin"
+    /// PXC 车机方言（牛猫车机 = .niumao）。默认春风/原厂仪表方言。
+    var pxcDialect: PxcConnection.Dialect = .motoplay
     /// 熊猫车机（PandaPlay+ / EasyConn）。逆向重建的实验性输出通道。
     var pandaEnabled = false
     var pandaAddress: String?

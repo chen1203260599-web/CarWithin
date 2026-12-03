@@ -377,6 +377,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let carLifeStatus = StatusLabel()
     private let pandaAddressField = UITextField()
     private let pandaPortField = UITextField()
+    /// 车机方言：0 = 熊猫 Play+ / 春风原厂（motoplay），1 = 牛猫车机（niumao，吉利 EX3）。
+    private let pandaDialectControl = UISegmentedControl(items: [CWL("熊猫 Play+ / 原厂"), CWL("牛猫（吉利 EX3）")])
     private let pandaStatus = StatusLabel()
     private func updatePandaStatus(_ message: String) { pandaStatus.text = message }
     private func updateCarLifeStatus(_ message: String) {
@@ -1364,6 +1366,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 10922/10921/10920、探测 10930、车机主动回连再由仪表下发媒体配置。
         // 因此这里复用 PXC 引擎，而不是自建出站客户端，避免端口与方向都不对。
         config.pandaEnabled = false
+        // 熊猫 / 牛猫都复用 PXC 引擎（手机监听 10920/10921/10922、探测 10930、车机回连）。
+        // 只有方言不同：牛猫的命令号在 0x3E0/0x3F0/0x600/0x450/0x410/0x610，视频贴心跳应答走。
+        config.pxcDialect = pandaDialectControl.selectedSegmentIndex == 1 ? .niumao : .motoplay
+        UserDefaults.standard.set(config.pxcDialect.rawValue, forKey: "pandaDialect")
         if outputMode == .panda {
             config.motorcycleProfile = .cfmoto700MT
             config.motorcycleAddress = (pandaAddressField.text ?? "").trimmingCharacters(in: .whitespaces)
@@ -1371,6 +1377,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.pandaAddress = nil
         if let ports = ReceiverConfiguration.pandaPortList(from: pandaPortField.text) { config.pandaPorts = ports }
     }
+    @objc private func pandaDialectChanged() { saveHeadUnitOutput(); reloadVisibleSettings() }
     @objc private func toggleSettings() { revealSettings() }
     @objc private func driveChanged() {
         UserDefaults.standard.set(driveControl.selectedSegmentIndex == 1, forKey: "rightHandDrive")
@@ -2062,6 +2069,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carLifeAddressField.isEnabled = value
         pandaAddressField.isEnabled = value
         pandaPortField.isEnabled = value
+        pandaDialectControl.isEnabled = value
     }
     @objc private func willResignActive() {
         guard running else { return }
@@ -2375,6 +2383,8 @@ extension ReceiverViewController {
         pandaPortField.text = defaults.string(forKey: "pandaPorts") ?? "10921,10922,10920"
         pandaPortField.keyboardType = .numbersAndPunctuation
         pandaPortField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
+        pandaDialectControl.selectedSegmentIndex = defaults.string(forKey: "pandaDialect") == "niumao" ? 1 : 0
+        pandaDialectControl.addTarget(self, action: #selector(pandaDialectChanged), for: .valueChanged)
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
@@ -3351,7 +3361,8 @@ extension ReceiverViewController {
 
     private func pandaOutputSections() -> [SettingsSection] {
         [
-            SettingsSection(CWL("熊猫车机"), footer: CWL("连接熊猫 Play+ 车机：控制面 / 媒体面 / 探测端口默认 10921 / 10922 / 10920。画面按当前 CarPlay 分辨率转码后推送，协议为逆向重建，未经真机验证。"), [
+            SettingsSection(CWL("熊猫 / 牛猫车机"), footer: CWL("熊猫 Play+ 与牛猫车机（com.doubao.carhost）共用 PXC 引擎：手机监听 10920/10921/10922，再探测车机 10930 由车机回连。选「牛猫（吉利 EX3）」时按 0x3E0/0x3F0/0x600/0x450/0x410/0x610 方言应答，H.264 贴 10921 心跳与 10922 的 0x601 回给车机。协议为逆向重建，未经真机验证。"), [
+                .control(CWL("车机协议方言"), icon: ("car.side", .systemIndigo), pandaDialectControl),
                 .field(CWL("车机 IP 地址"), pandaAddressField, placeholder: CWL("例如 192.168.1.1")),
                 .field(CWL("端口（控制,媒体,探测）"), pandaPortField, placeholder: "10921,10922,10920")
             ]),

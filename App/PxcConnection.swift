@@ -59,6 +59,9 @@ final class PxcConnection: @unchecked Sendable {
     private let discoversEasyConn: Bool
     private let phone: TailingPhoneInfo
     private let dashboard: String
+    /// 本次会话使用的车机方言，由输出层显式传入（不再只读 UserDefaults，
+    /// 这样牛猫车机和春风仪表可以同时存在于设置里而互不串味）。
+    let dialect: Dialect
     private let identityProvider: () throws -> TailingIdentity
     private let log: (String) -> Void
 
@@ -116,9 +119,11 @@ final class PxcConnection: @unchecked Sendable {
     }
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
+         dialect: Dialect = .current,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
          discoversEasyConn: Bool = false,
          log: @escaping (String) -> Void) {
+        self.dialect = dialect
         self.discoversEasyConn = discoversEasyConn
         self.localIP = localIP
         self.targetIP = targetIP
@@ -251,7 +256,7 @@ final class PxcConnection: @unchecked Sendable {
                 let socket = try TailingSocket.create()
                 defer { socket.close() }
                 try socket.connect(localIP: localIP, remoteIP: targetIP, port: probePort, timeout: 3)
-                let body = try Self.probePayload(dialect: Dialect.current, phone: phone, package: discoveryPackage ?? phone.package)
+                let body = try Self.probePayload(dialect: dialect, phone: phone, package: discoveryPackage ?? phone.package)
                 try socket.write(TailingProtocol.control(Command.probe, payload: body))
                 let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 4) }
                 let text = String(data: reply.payload, encoding: .utf8) ?? ""
@@ -397,7 +402,7 @@ final class PxcConnection: @unchecked Sendable {
     // MARK: - 控制面
 
     private func control(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
-        if Dialect.current == .niumao, try niumaoControl(socket, request) { return }
+        if dialect == .niumao, try niumaoControl(socket, request) { return }
         switch request.command {
         case Command.channelControl:
             try reply(socket, request.command, payload: Data())
@@ -615,7 +620,7 @@ final class PxcConnection: @unchecked Sendable {
         case Command.mediaHeartbeat:
             mediaHeartbeats += 1
             var payload = Data()
-            if Dialect.current == .niumao {
+            if dialect == .niumao {
                 condition.lock()
                 payload = latestFrame ?? Data()
                 condition.unlock()
@@ -765,7 +770,10 @@ final class PxcConnection: @unchecked Sendable {
             throw TailingError.protocolFailure("H.264 Annex B 帧无效或过长")
         }
         condition.lock()
-        guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
+        // 牛猫车机不解 10920 主动推流：视频是"贴着 10921 心跳 / 10922 的 0x601 应答"回上去的，
+        // 所以 niumao 方言下没有 10920 套接字也算正常，只要求连接没关。
+        guard !closed, dialect == .niumao || video != nil else { condition.unlock(); throw TailingError.closed }
+        let socket = video
         condition.unlock()
         let body = Self.withParameterSets(accessUnit, sps: &spsCache, pps: &ppsCache)
         let nalSummary = Self.nalSummary(body)
@@ -821,7 +829,7 @@ final class PxcConnection: @unchecked Sendable {
                 offset = end
             }
         }
-        if Dialect.current == .niumao {
+        if dialect == .niumao {
             // 牛猫车机不主动开 10920 收流：帧先存着，等它在 10921 的 0x40 心跳
             // 或 10922 的 0x600 来要，再贴着应答发出去（见 media()/niumaoControl）。
             condition.lock()
@@ -835,6 +843,7 @@ final class PxcConnection: @unchecked Sendable {
             condition.unlock()
             return
         }
+        guard let socket else { throw TailingError.closed }
         do {
             try socket.write(packet)
         } catch {
